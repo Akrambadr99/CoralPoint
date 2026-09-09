@@ -45,7 +45,7 @@ export function createAppServices(
   const workspaceId = fixtures.workspaces[0]?.id
 
   if (!workspaceId) {
-    throw new Error('Taskivo requires a default workspace fixture.')
+    throw new Error('CoralPoint requires a default workspace fixture.')
   }
 
   const defaultMembership = fixtures.memberships.find(
@@ -60,7 +60,7 @@ export function createAppServices(
   )
 
   if (!actorId || !user || !workspaceMembership) {
-    throw new Error('Taskivo requires an actor with workspace membership.')
+    throw new Error('CoralPoint requires an actor with workspace membership.')
   }
 
   const projectMemberships = fixtures.projectMembers.filter(

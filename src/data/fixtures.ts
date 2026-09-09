@@ -19,7 +19,7 @@ export function createAtlasFixtures(
 
   const workspace = {
     id: ids.workspace('operations'),
-    name: 'Taskivo Workspace',
+    name: 'CoralPoint Workspace',
     slug: 'atlas-operations',
     createdAt,
   }
