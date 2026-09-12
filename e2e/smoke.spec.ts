@@ -62,3 +62,30 @@ test('statement import uniquely matches the posted payment and persists its link
  await expect(page.locator('.detail')).toContainText('Payment · September supplier run');
  await expect(page.locator('.detail')).toContainText('BANK-SEP-001');
 });
+
+
+test('account transfer posts paired ledger entries after maker and checker actions', async ({ page }) => {
+    await page.goto('/operations');
+    const actor = page.getByRole('combobox', { name: 'Current actor' });
+    const dialog = page.getByRole('dialog');
+    const save = async () => { await dialog.getByRole('button', { name: 'Save command', exact: true }).click();await expect(dialog).toHaveCount(0); };
+    await page.getByRole('button', { name: 'Create cash accounts', exact: true }).click();
+    await dialog.getByLabel('Record title', { exact: true }).fill('Payroll receiving account');
+    await dialog.getByRole('spinbutton', { name: 'Opening balance (cents)', exact: true }).fill('0');await save();
+    await actor.selectOption('actor-1');
+    await page.getByRole('button', { name: 'Request account transfer', exact: true }).click();
+    await dialog.getByRole('combobox', { name: 'Receiving account', exact: true }).selectOption({ label: 'Payroll receiving account' });
+    await dialog.getByRole('spinbutton', { name: 'Transfer amount (cents)', exact: true }).fill('100000');
+    await dialog.getByLabel('Transfer reference', { exact: true }).fill('PAYROLL-UI-01');await save();
+    await page.getByRole('button', { name: /^Account transfers/ }).click();
+    await actor.selectOption('actor-2');
+    await page.getByRole('button', { name: 'Approve account transfer', exact: true }).click();await save();
+    await actor.selectOption('actor-0');
+    await page.getByRole('button', { name: 'Post approved transfer', exact: true }).click();await save();
+    await page.reload();await page.getByRole('button', { name: /^Account transfers/ }).click();
+    await expect(page.locator('.detail-title')).toContainText('posted');
+    await page.getByRole('button', { name: /^Ledger entries/ }).click();
+    await expect(page.locator('.list .row')).toHaveCount(2);
+    await expect(page.locator('.list')).toContainText('Transfer debit');
+    await expect(page.locator('.list')).toContainText('Transfer credit');
+});
