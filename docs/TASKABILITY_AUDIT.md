@@ -17,3 +17,9 @@ Reconciliation combines account, amount, direction, reference, selection, and co
 **Too Hard (3):** 28 replace double-entry storage; 29 migrate every ledger record; 30 orchestrate live banks.
 
 Strong count: **19**. Each strong direction combines at least two state or policy concerns with a deterministic financial outcome and focused patch scope.
+
+## Depth expansion directions 31–40
+
+31. **Strong candidate · Medium-Hard:** period close combines unmatched statements and unsettled batches. 32. **Strong candidate · Medium:** account switching recomputes signed posted balance. 33. **Strong candidate · Medium-Hard:** a late statement import revokes closability. 34. **Strong candidate · Medium:** settled and reversed batches stop blocking close. 35. **Strong candidate · Medium-Hard:** permission changes preserve close evidence while disabling approval. 36. **Strong candidate · Medium:** debit/credit events derive one visible net. 37. **Strong candidate · Medium-Hard:** cross-tab settlement refresh updates blockers without replacing filters. 38. **Strong candidate · Medium:** an empty account has deterministic zero balance. 39. **Too Easy:** rename Closable. 40. **Too Hard:** post close entries to live banks.
+
+Expanded strong count: **27**.
