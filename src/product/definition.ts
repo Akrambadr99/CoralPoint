@@ -71,7 +71,36 @@ operations.push(
         return 'Recovery executed atomically: original debit preserved, compensating credit posted, approved replacement prepared.';
     } },
 );
+
+const closeEvidence = (entities: Entity[], accountId: string) => {
+    const batchIds = new Set(linked(entities, 'batch', 'account', accountId).map(item => item.id));
+    return JSON.stringify(entities.filter(item => (['batch','entry','statement'].includes(item.kind) && item.fields['account'] === accountId) || (item.kind === 'recovery' && batchIds.has(String(item.fields['batch'])))).map(item => [item.id,item.revision,item.status]).sort((a,b) => String(a[0]).localeCompare(String(b[0]))));
+};
+kinds.push(kind('close', 'Reconciliation closes', ['closed','reopened'], [], [ref('account','Cash account','account'),txt('evidence','Closed evidence'),txt('closedBy','Closed by'),txt('closedAt','Closed at'),txt('note','Close note'),{...txt('reopened','Reopening record'),required:false}]));
+operations.push(
+    {key:'close-books',label:'Close reconciliation cycle',kind:'account',from:['open'],roles:[roles[0]!],fields:[txt('note','Close note')],run:({state,entity,actor,input,now,add}) => {
+        requireThat(text(input,'note').trim().length >= 20,'Provide a close note of at least 20 characters.');
+        requireThat(!linked(state.entities,'statement','account',entity.id).some(item => item.status === 'unmatched'),'Reconcile all statement lines before closing.');
+        const batches = linked(state.entities,'batch','account',entity.id);
+        requireThat(batches.every(item => ['settled','reversed'].includes(item.status)),'Settle all payment batches before closing.');
+        requireThat(!rows(state.entities,'recovery').some(item => batches.some(batch => batch.id === item.fields['batch']) && ['requested','approved'].includes(item.status)),'Complete or cancel settlement recoveries before closing.');
+        add('close','Reconciliation close - '+entity.title,{account:entity.id,evidence:closeEvidence(state.entities,entity.id),closedBy:actor.id,closedAt:now,note:text(input,'note').trim()});
+        entity.status='closed';return 'Reconciliation cycle closed; reviewed records are frozen until audited reopening.';
+    }},
+    {key:'reopen-books',label:'Reopen reconciliation cycle',kind:'close',from:['closed'],roles:[roles[0]!],fields:[txt('reason','Reopening reason')],run:({state,entity,actor,input,now}) => {
+        requireThat(text(input,'reason').trim().length >= 20,'Provide a reopening reason of at least 20 characters.');
+        const account=find(state.entities,text(entity.fields,'account'),'account');
+        requireThat(account.status === 'closed','Account is already open.');
+        requireThat(Date.parse(now) >= Date.parse(text(entity.fields,'closedAt')),'Reopening cannot precede the close.');
+        entity.status='reopened';entity.fields['reopened']=actor.name+' - '+now+' - '+text(input,'reason').trim();account.status='open';
+        return 'Reconciliation reopened for late records; original close evidence retained.';
+    }},
+);
 const validate: Product['validate'] = entities => {
+    for (const close of rows(entities,'close').filter(item => item.status === 'closed')) {
+        requireThat(find(entities,text(close.fields,'account'),'account').status === 'closed','Closed reconciliation requires a closed account.');
+        requireThat(close.fields['evidence'] === closeEvidence(entities,text(close.fields,'account')),'Reopen reconciliation before adding or changing closed account records.');
+    }
     for (const entry of rows(entities, 'entry'))
         requireThat(number(entry.fields, 'amount') > 0, 'Ledger entries use positive amounts plus explicit direction.');
 };

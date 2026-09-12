@@ -28,3 +28,21 @@ test('settlement recovery approves and posts a replacement without changing the 
     await action('Release and post payment'); await save();
     await expect(page.locator('.detail-title')).toContainText('released');
 });
+
+
+test('close freezes late statement entry and reopening retains the draft for retry', async ({page}) => {
+ await page.goto('/operations');const dialog=page.getByRole('dialog');const panel=page.getByRole('region',{name:'Period close control'});
+ const save=async()=>{await dialog.getByRole('button',{name:'Save command',exact:true}).click();await expect(dialog).toHaveCount(0);};
+ await panel.getByRole('button',{name:'Run: Close reconciliation cycle',exact:true}).click();
+ await dialog.getByLabel('Close note',{exact:true}).fill('All settlement evidence reviewed for this cycle.');
+ await dialog.getByRole('button',{name:'Save command',exact:true}).click();await expect(dialog.getByRole('alert')).toContainText('Settle all');await page.keyboard.press('Escape');
+ await page.getByRole('button',{name:/^Payment batches/}).click();
+ for(const name of ['Approve payment','Release and post payment','Settle payment']){await page.getByRole('button',{name,exact:true}).click();await save();}
+ await panel.getByRole('button',{name:'Run: Close reconciliation cycle',exact:true}).click();await dialog.getByLabel('Close note',{exact:true}).fill('All settlement evidence reviewed for this cycle.');await save();
+ await page.getByRole('button',{name:/^Bank statement lines/}).click();await page.getByRole('button',{name:'Create bank statement lines',exact:true}).click();
+ await dialog.getByLabel('Record title',{exact:true}).fill('Late bank statement');await dialog.getByRole('combobox',{name:'Cash account',exact:true}).selectOption('account-1');
+ await dialog.getByLabel('Absolute amount (cents)',{exact:true}).fill('450000');await dialog.getByLabel('Bank reference',{exact:true}).fill('PAY-batch-1');
+ await dialog.getByRole('button',{name:'Save command',exact:true}).click();await expect(dialog.getByRole('alert')).toContainText('Reopen reconciliation');await expect(dialog.getByLabel('Bank reference',{exact:true})).toHaveValue('PAY-batch-1');await page.keyboard.press('Escape');
+ await panel.getByRole('button',{name:'Run: Reopen reconciliation cycle',exact:true}).click();await dialog.getByLabel('Reopening reason',{exact:true}).fill('Late bank statement requires additional reconciliation.');await save();
+ await page.reload();await expect(panel).toContainText('reopened');await expect(page.locator('.detail-title')).toContainText('open');
+});
