@@ -27,3 +27,11 @@ it('rejects unsettled batches, unauthorized closes and pending recovery', () => 
  const state=act(settled(),'request-recovery','batch-1',{beneficiary:'fp:new',reason:'Correct bank beneficiary details.'},'actor-1');
  expect(() => act(state,'close-books','account-1',{note:'All settlement evidence reviewed for this cycle.'})).toThrow('settlement recoveries');
 });
+
+it('closes a larger reconciled ledger without truncating evidence references', () => {
+ const state=settled();
+ for(let index=0;index<160;index+=1)state.entities.push({id:'posted-ledger-entry-'+String(index),title:'Bank credit '+String(index),kind:'entry',status:'posted',revision:1,fields:{account:'account-1',amount:1,direction:'credit',reference:'BANK-'+String(index)}});
+ const closed=act(state,'close-books','account-1',{note:'Full ledger and settlement records reviewed for close.'});
+ expect(String(closed.entities.find(item=>item.kind==='close')?.fields['evidence']).length).toBeGreaterThan(4000);
+ expect(closed.entities.find(item=>item.id==='account-1')?.status).toBe('closed');
+});

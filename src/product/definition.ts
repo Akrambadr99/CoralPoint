@@ -76,7 +76,7 @@ const closeEvidence = (entities: Entity[], accountId: string) => {
     const batchIds = new Set(linked(entities, 'batch', 'account', accountId).map(item => item.id));
     return JSON.stringify(entities.filter(item => (['batch','entry','statement'].includes(item.kind) && item.fields['account'] === accountId) || (item.kind === 'recovery' && batchIds.has(String(item.fields['batch'])))).map(item => [item.id,item.revision,item.status]).sort((a,b) => String(a[0]).localeCompare(String(b[0]))));
 };
-kinds.push(kind('close', 'Reconciliation closes', ['closed','reopened'], [], [ref('account','Cash account','account'),txt('evidence','Closed evidence'),txt('closedBy','Closed by'),txt('closedAt','Closed at'),txt('note','Close note'),{...txt('reopened','Reopening record'),required:false}]));
+kinds.push(kind('close', 'Reconciliation closes', ['closed','reopened'], [], [ref('account','Cash account','account'),{...txt('evidence','Closed evidence'),max:1000000},txt('closedBy','Closed by'),txt('closedAt','Closed at'),txt('note','Close note'),{...txt('reopened','Reopening record'),required:false}]));
 operations.push(
     {key:'close-books',label:'Close reconciliation cycle',kind:'account',from:['open'],roles:[roles[0]!],fields:[txt('note','Close note')],run:({state,entity,actor,input,now,add}) => {
         requireThat(text(input,'note').trim().length >= 20,'Provide a close note of at least 20 characters.');
