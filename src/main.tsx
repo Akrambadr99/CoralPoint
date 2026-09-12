@@ -1,13 +1,10 @@
-import { StrictMode } from 'react'
-import { createRoot } from 'react-dom/client'
-import App from './App'
-import './styles.css'
-
-const root = document.getElementById('root')
-if (!root) throw new Error('LedgerSpring could not find its root element.')
-
-createRoot(root).render(
-  <StrictMode>
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import App from './App';
+import './styles.css';
+const root = document.getElementById('root');
+if (!root)
+    throw new Error('LedgerSpring could not find its root element.');
+createRoot(root).render(<StrictMode>
     <App />
-  </StrictMode>,
-)
+  </StrictMode>);
