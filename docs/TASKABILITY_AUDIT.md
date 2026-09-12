@@ -27,3 +27,9 @@ Expanded strong count: **27**.
 ## Strongest 15 candidates
 
 Directions **1, 3, 5, 6, 7, 9, 10, 11, 12, 13, 14, 31, 33, 35, and 37** are the final shortlist. Their React judgment is respectively: exact-reference match derivation; filtered selection ownership; partial match planning; optimistic reconciliation rollback; maker/checker actor rules; live threshold permission changes; dated delegation; conflict-safe payment drafts; scenario-keyed forecast drafts; stale forecast rejection; cross-tab merge boundaries; multi-entity close derivation; close revocation after import; permission-safe close review; and settlement refresh without losing local filters.
+
+## Settlement recovery directions 41–50
+
+41. **Strong candidate · Medium-Hard:** reversal readiness combines settled batch state with immutable posted evidence. 42. **Strong candidate · Medium:** switching recovery actions preserves the selected payment. 43. **Strong candidate · Medium-Hard:** reversed or missing ledger evidence revokes a staged reversal. 44. **Strong candidate · Medium:** settlement retry is limited to released payments. 45. **Strong candidate · Medium-Hard:** high-value escalation derives from amount and approval state. 46. **Strong candidate · Medium:** low-value payments show a distinct escalation reason. 47. **Strong candidate · Medium-Hard:** batch navigation cannot reuse another payment's entry. 48. **Strong candidate · Medium:** duplicate evidence is counted without changing eligibility. 49. **Too Easy:** rename Retry settlement. 50. **Too Hard:** retry against a live payment rail.
+
+Current strong count: **35**. Revised strongest 15: **1, 3, 5, 6, 7, 9, 10, 11, 14, 31, 33, 35, 37, 41, and 45**.
