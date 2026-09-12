@@ -46,3 +46,19 @@ test('close freezes late statement entry and reopening retains the draft for ret
  await panel.getByRole('button',{name:'Run: Reopen reconciliation cycle',exact:true}).click();await dialog.getByLabel('Reopening reason',{exact:true}).fill('Late bank statement requires additional reconciliation.');await save();
  await page.reload();await expect(panel).toContainText('reopened');await expect(page.locator('.detail-title')).toContainText('open');
 });
+
+test('statement import uniquely matches the posted payment and persists its link',async({page})=>{
+ await page.goto('/operations');const actor=page.getByRole('combobox',{name:'Current actor'});const dialog=page.getByRole('dialog');
+ const save=async()=>{await dialog.getByRole('button',{name:'Save command',exact:true}).click();await expect(dialog).toHaveCount(0);};
+ await page.getByRole('button',{name:/^Payment batches/}).click();await actor.selectOption('actor-2');
+ await page.getByRole('button',{name:'Approve payment',exact:true}).click();await save();await actor.selectOption('actor-0');
+ await page.getByRole('button',{name:'Release and post payment',exact:true}).click();await save();
+ await page.getByRole('button',{name:/^Cash accounts/}).click();await page.getByRole('button',{name:'Import bank statement line',exact:true}).click();
+ await dialog.getByLabel('Statement amount (cents)',{exact:true}).fill('450000');
+ await dialog.getByRole('combobox',{name:'Statement direction',exact:true}).selectOption('debit');
+ await dialog.getByLabel('Statement reference',{exact:true}).fill('BANK-SEP-001');await save();
+ await page.reload();await page.getByRole('button',{name:/^Bank statement lines/}).click();
+ await expect(page.locator('.detail-title')).toContainText('matched');
+ await expect(page.locator('.detail')).toContainText('Payment · September supplier run');
+ await expect(page.locator('.detail')).toContainText('BANK-SEP-001');
+});

@@ -51,3 +51,24 @@ describe('atomic settlement recovery', () => {
         expect(() => run(state, 'stale', 'request-1', 'approve-recovery', 'actor-2')).toThrow('Settlement changed');
     });
 });
+
+describe('deterministic statement import', () => {
+    it('auto-matches exactly one eligible entry and rejects a duplicate reference', () => {
+        let state = run(run(fresh(product), 'approve', 'batch-1', 'approve', 'actor-2'), 'release', 'batch-1', 'release');
+        state = run(state, 'import', 'account-1', 'import-statement', 'actor-0', {amount:450000, direction:'debit', reference:'BANK-SEP-001'});
+        expect(state.entities.find(item => item.id === 'import-1')).toMatchObject({status:'matched', fields:{matchedEntry:'release-1', reference:'BANK-SEP-001'}});
+        const before=structuredClone(state);
+        expect(() => run(state, 'duplicate', 'account-1', 'import-statement', 'actor-0', {amount:450000, direction:'debit', reference:'BANK-SEP-001'})).toThrow('already imported');
+        expect(state).toEqual(before);
+    });
+    it('rejects ambiguous matches atomically and preserves unmatched imports', () => {
+        let state = fresh(product);
+        state.entities.push(entity('entry-a','entry','posted',{account:'account-1',amount:12000,direction:'credit',reference:'CREDIT-A'}));
+        state.entities.push(entity('entry-b','entry','posted',{account:'account-1',amount:12000,direction:'credit',reference:'CREDIT-B'}));
+        const before=structuredClone(state);
+        expect(() => run(state,'ambiguous','account-1','import-statement','actor-0',{amount:12000,direction:'credit',reference:'BANK-CREDIT'})).toThrow('Multiple eligible');
+        expect(state).toEqual(before);
+        state=run(state,'unmatched','account-1','import-statement','actor-0',{amount:9000,direction:'debit',reference:'BANK-UNKNOWN'});
+        expect(state.entities.find(item => item.id === 'unmatched-1')?.status).toBe('unmatched');
+    });
+});
