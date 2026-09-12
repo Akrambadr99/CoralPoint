@@ -89,3 +89,18 @@ test('account transfer posts paired ledger entries after maker and checker actio
     await expect(page.locator('.list')).toContainText('Transfer debit');
     await expect(page.locator('.list')).toContainText('Transfer credit');
 });
+
+test('balanced journal follows maker checker posting and persists', async ({ page }) => {
+  await page.goto('/control-ledger');
+  const role = page.getByRole('combobox', { name: 'Finance role' });
+  await page.getByRole('button', { name: 'Draft balanced journal' }).click();
+  await page.getByRole('button', { name: 'Submit journal' }).click();
+  await role.selectOption('Approver');
+  await page.getByRole('button', { name: 'Approve journal' }).click();
+  await role.selectOption('Controller');
+  await page.getByRole('button', { name: 'Post journal' }).click();
+  await expect(page.getByRole('status')).toContainText('Journal posted');
+  await page.reload();
+  await expect(page.getByText('posted · operating 510000 cents')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Control ledger history' })).toContainText('journal-posted');
+});
