@@ -1,36 +1,49 @@
-import { useMemo, useReducer, useState } from 'react'
-import { cashForecast, minimumLiquidity } from './treasury/forecast'
-import { batch, entries as initialEntries, statement } from './treasury/fixtures'
-import { approveBatch, balance, postReversal, type LedgerEntry, type TreasuryRole } from './treasury/ledger'
-import { LedgerTape } from './treasury/LedgerTape'
-import { PaymentApproval } from './treasury/PaymentApproval'
-import { ReconciliationBoard } from './treasury/ReconciliationBoard'
+/* eslint-disable @typescript-eslint/no-confusing-void-expression, @typescript-eslint/no-deprecated, react-hooks/set-state-in-effect */
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { product } from './product/definition'
+import { Repository } from './workspace/repository'
+import { csv, linkedRecords, queryEntities } from './workspace/selectors'
+import type { Entity, Field, Snapshot, Value } from './workspace/types'
 
-type Book = 'position' | 'payments' | 'reconciliation' | 'forecast' | 'audit ledger'
-interface LedgerAction { type: 'reverse'; id: string; role: TreasuryRole }
-const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
-function ledgerReducer(entries: LedgerEntry[], action: LedgerAction) { return postReversal(entries, action.id, action.role) }
+const repository = new Repository(product, window.localStorage)
+const initialValues = (fields: Field[]) => Object.fromEntries(fields.map(field => [field.key, field.initial ?? (field.type === 'number' ? 0 : '')]))
+const download = (name: string, body: string, type: string) => { const anchor=document.createElement('a');anchor.href=URL.createObjectURL(new Blob([body],{type}));anchor.download=name;anchor.click();URL.revokeObjectURL(anchor.href) }
 
 function App() {
-  const [book, setBook] = useState<Book>('position')
-  const [entries, dispatch] = useReducer(ledgerReducer, initialEntries)
-  const [role, setRole] = useState<TreasuryRole>('Controller')
-  const [message, setMessage] = useState('')
-  const operatingBalance = balance(entries, 'OPERATING')
-  const forecast = useMemo(() => cashForecast(operatingBalance, [{ id: 'AR-901', on: '2027-03-18', amount: 180_000, confidence: .85, kind: 'receivable' }, { id: 'AP-812', on: '2027-03-19', amount: -285_000, confidence: 1, kind: 'payable' }, { id: 'PAYROLL', on: '2027-03-28', amount: -96_000, confidence: 1, kind: 'payable' }], '2027-03-15', '2027-03-31'), [operatingBalance])
-
-  function reverse(id: string) { try { dispatch({ type: 'reverse', id, role }); setMessage('Compensating entry posted. The original financial event remains unchanged.') } catch (error) { setMessage(error instanceof Error ? error.message : 'The reversal could not be posted.') } }
-  function approve() { try { approveBatch(batch, role, 'Rami', 100_000); setMessage('Batch approved under Controller authority and maker/checker control.') } catch (error) { setMessage(error instanceof Error ? error.message : 'Approval failed.') } }
-
-  return <div className="treasury-app"><header className="treasury-header"><div className="treasury-brand"><span>LS</span><div><strong>LedgerSpring</strong><small>TREASURY CONTROL</small></div></div><div className="bank-sync"><i />BANK FEEDS RECONCILED 08:42 UTC</div><label>Control role<select aria-label="Treasury role" value={role} onChange={(event) => { setRole(event.target.value as TreasuryRole) }}><option>Payment Maker</option><option>Approver</option><option>Controller</option><option>Auditor</option></select></label></header>
-    <div className="treasury-shell"><nav aria-label="Treasury books"><span>MARCH 2027</span>{(['position', 'payments', 'reconciliation', 'forecast', 'audit ledger'] as Book[]).map((item) => <button key={item} aria-current={book === item ? 'page' : undefined} onClick={() => { setBook(item) }}>{item}</button>)}</nav><main>{message && <p className="treasury-message" role="status">{message}</p>}
-      {book === 'position' && <><BookHeading code="CASH POSITION" title="Available liquidity" detail="Balances derive only from posted ledger entries and compensating reversals." /><div className="position-hero"><div><span>OPERATING ACCOUNT</span><strong>{usd.format(operatingBalance)}</strong><small>Ledger balance · USD</small></div><div><span>WEIGHTED MONTH-END</span><strong>{usd.format(forecast.weightedClosing)}</strong><small>Confidence adjusted</small></div><div><span>MINIMUM LIQUIDITY</span><strong>{usd.format(minimumLiquidity(forecast))}</strong><small>Forecast low point</small></div></div><LedgerTape entries={entries} onReverse={reverse} /></>}
-      {book === 'payments' && <><BookHeading code="MAKER / CHECKER" title="Payment approvals" detail="Role, threshold, duplicate, and liquidity controls gate bank release." /><PaymentApproval batch={batch} role={role} onApprove={approve} /></>}
-      {book === 'reconciliation' && <><BookHeading code="BANK MATCHING" title="Reconciliation workbench" detail="Candidates score exact amount, reference, and booking-date proximity." /><ReconciliationBoard entries={entries} lines={statement} /></>}
-      {book === 'forecast' && <><BookHeading code="13-WEEK VIEW" title="Cash forecast" detail="Expected cash and probability-weighted cash remain separate scenarios." /><div className="forecast-track"><div className="opening"><span>OPEN</span><strong>{usd.format(forecast.opening)}</strong></div>{forecast.points.map((point) => <article key={point.on}><time>{point.on.slice(5)}</time><strong>{usd.format(point.weighted)}</strong><small>expected {usd.format(point.expected)}</small></article>)}</div></>}
-      {book === 'audit ledger' && <><BookHeading code="POSTED RECORD" title="Immutable audit ledger" detail="Corrections use linked reversals instead of destructive editing." /><LedgerTape entries={entries} onReverse={reverse} /></>}
-    </main></div></div>
+  const [snapshot,setSnapshot]=useState<Snapshot>(()=>repository.read())
+  const [kind,setKind]=useState(product.kinds[0]?.key ?? '')
+  const [selectedId,setSelectedId]=useState(product.seed[0]?.id ?? '')
+  const [actorId,setActorId]=useState(product.actors[0]?.id ?? '')
+  const [query,setQuery]=useState('');const [status,setStatus]=useState('');const [notice,setNotice]=useState('')
+  const [dialog,setDialog]=useState<'create'|'edit'|'operate'|null>(null);const [operation,setOperation]=useState('');const [values,setValues]=useState<Record<string,Value>>({});const [title,setTitle]=useState('')
+  const importRef=useRef<HTMLInputElement>(null)
+  const definition=product.kinds.find(item=>item.key===kind)
+  const rows=useMemo(()=>queryEntities(snapshot,kind,query,status),[snapshot,kind,query,status])
+  const selected=snapshot.entities.find(entity=>entity.id===selectedId)
+  const available=selected ? product.operations.filter(item=>item.kind===selected.kind&&item.from.includes(selected.status)&&item.roles.includes(product.actors.find(actor=>actor.id===actorId)?.role ?? '')) : []
+  useEffect(()=>{if(!rows.some(row=>row.id===selectedId))setSelectedId(rows[0]?.id ?? '')},[rows,selectedId])
+  useEffect(()=>{const sync=(event:StorageEvent)=>{if(event.key===repository.key)setSnapshot(repository.read())};window.addEventListener('storage',sync);return()=>window.removeEventListener('storage',sync)},[])
+  const commit=(command:Parameters<Repository['commit']>[0])=>{try{const next=repository.commit(command,new Date().toISOString());setSnapshot(next);setNotice(next.audit.at(-1)?.summary ?? 'Saved.');setDialog(null)}catch(error){setNotice(error instanceof Error?error.message:'Operation failed.')}}
+  const openCreate=()=>{setValues(initialValues(definition?.fields ?? []));setTitle('');setDialog('create')}
+  const openEdit=()=>{if(!selected)return;setValues({...selected.fields});setTitle(selected.title);setDialog('edit')}
+  const openOperation=(key:string)=>{const selectedOperation=product.operations.find(item=>item.key===key);setOperation(key);setValues(initialValues(selectedOperation?.fields ?? []));setDialog('operate')}
+  const submit=(event:FormEvent)=>{event.preventDefault();const id=crypto.randomUUID();if(dialog==='create')commit({id,expectedRevision:snapshot.revision,actorId,type:'create',kind,title,input:values});else if(dialog==='edit'&&selected)commit({id,expectedRevision:snapshot.revision,actorId,type:'edit',entityId:selected.id,title,input:values});else if(dialog==='operate'&&selected)commit({id,expectedRevision:snapshot.revision,actorId,type:'operate',entityId:selected.id,operation,input:values})}
+  const formFields=dialog==='operate'?product.operations.find(item=>item.key===operation)?.fields ?? []:definition?.fields ?? []
+  const importBackup=async(event:React.ChangeEvent<HTMLInputElement>)=>{const file=event.target.files?.[0];if(!file)return;try{setSnapshot(repository.restore(await file.text(),snapshot.revision,actorId,new Date().toISOString()));setNotice('Validated backup restored.')}catch(error){setNotice(error instanceof Error?error.message:'Restore failed.')}finally{event.target.value=''}}
+  return <div className="app" style={{'--accent':product.accent} as React.CSSProperties}>
+    <header><div className="brand"><span>{product.name.slice(0,1)}</span><div><strong>{product.name}</strong><small>{product.description}</small></div></div><label className="actor">Working as<select aria-label="Current actor" value={actorId} onChange={event=>setActorId(event.target.value)}>{product.actors.map(actor=><option key={actor.id} value={actor.id}>{actor.name} · {actor.role}</option>)}</select></label></header>
+    <div className="layout"><aside><p>Operations</p>{product.kinds.map(item=><button key={item.key} className={kind===item.key?'active':''} onClick={()=>{setKind(item.key);setStatus('')}}><span>{item.label}</span><b>{snapshot.entities.filter(entity=>entity.kind===item.key).length}</b></button>)}<div className="aside-actions"><button onClick={()=>download(product.name+'-backup.json',JSON.stringify(snapshot,null,2),'application/json')}>Export backup</button><button onClick={()=>importRef.current?.click()}>Restore backup</button><input ref={importRef} hidden type="file" accept="application/json" onChange={event=>void importBackup(event)}/></div></aside>
+      <main><section className="hero"><div><small>LIVE WORKSPACE · REVISION {snapshot.revision}</small><h1>{definition?.label}</h1><p>Connected records, guarded commands, durable history.</p></div><button className="primary" onClick={openCreate}>Create {definition?.label.toLowerCase()}</button></section>
+        <section className="metrics">{product.metrics(snapshot.entities).map(metric=><article key={metric.label}><small>{metric.label}</small><strong>{metric.value}</strong></article>)}</section>
+        {notice&&<p role="status" className="notice">{notice}</p>}
+        <section className="workspace"><div className="list"><div className="filters"><input aria-label="Search records" placeholder="Search records…" value={query} onChange={event=>setQuery(event.target.value)}/><select aria-label="Filter status" value={status} onChange={event=>setStatus(event.target.value)}><option value="">All states</option>{definition?.states.map(item=><option key={item}>{item}</option>)}</select><button title="Export current view" onClick={()=>download(kind+'.csv',csv(rows),'text/csv')}>CSV</button></div>{rows.map(row=><button className={selectedId===row.id?'row selected':'row'} key={row.id} onClick={()=>setSelectedId(row.id)}><span><strong>{row.title}</strong><small>{row.id} · r{row.revision}</small></span><em>{row.status}</em></button>)}{rows.length===0&&<p className="empty">No records match this view.</p>}</div>
+          <div className="detail">{selected?<><div className="detail-title"><div><small>{selected.kind.toUpperCase()}</small><h2>{selected.title}</h2></div><span>{selected.status}</span></div><dl>{definition?.fields.map(field=><div key={field.key}><dt>{field.label}</dt><dd>{display(selected.fields[field.key],snapshot.entities)}</dd></div>)}</dl><div className="toolbar"><button onClick={openEdit}>Edit draft</button>{available.map(item=><button className="primary" key={item.key} onClick={()=>openOperation(item.key)}>{item.label}</button>)}</div><Linked entity={selected} snapshot={snapshot}/><History entity={selected} snapshot={snapshot}/></>:<p className="empty">Choose a record to inspect it.</p>}</div></section>
+      </main></div>
+    {dialog&&<div className="modal-backdrop"><form className="modal" onSubmit={submit}><div><h2>{dialog==='operate'?product.operations.find(item=>item.key===operation)?.label:dialog==='create'?'Create record':'Edit draft'}</h2><button type="button" aria-label="Close dialog" onClick={()=>setDialog(null)}>×</button></div>{dialog!=='operate'&&<label>Record title<input required maxLength={200} value={title} onChange={event=>setTitle(event.target.value)}/></label>}{formFields.map(field=><Editor key={field.key} field={field} value={values[field.key]} entities={snapshot.entities} onChange={value=>setValues(current=>({...current,[field.key]:value}))}/>)}<button className="primary" type="submit">Save command</button></form></div>}
+  </div>
 }
-
-function BookHeading({ code, title, detail }: { code: string; title: string; detail: string }) { return <div className="book-heading"><span>{code}</span><h1>{title}</h1><p>{detail}</p></div> }
+function display(value:Value|undefined,entities:Entity[]){if(typeof value==='number')return new Intl.NumberFormat('en-US').format(value);return entities.find(entity=>entity.id===value)?.title ?? String(value ?? '—')}
+function Editor({field,value,entities,onChange}:{field:Field;value:Value|undefined;entities:Entity[];onChange:(value:Value)=>void}){if(field.type==='select'||field.type==='reference')return <label>{field.label}<select required={field.required} value={String(value ?? '')} onChange={event=>onChange(event.target.value)}><option value="">Select…</option>{(field.type==='select'?field.options??[]:entities.filter(entity=>entity.kind===field.reference).map(entity=>entity.id)).map(option=><option key={option} value={option}>{entities.find(entity=>entity.id===option)?.title ?? option}</option>)}</select></label>;const inputValue=typeof value==='boolean'?String(value):value??'';return <label>{field.label}<input required={field.required} type={field.type==='number'?'number':field.type==='date'?'date':'text'} min={field.min} max={field.max} step={field.integer?1:undefined} value={inputValue} onChange={event=>onChange(field.type==='number'?event.target.valueAsNumber:event.target.value)}/></label>}
+function Linked({entity,snapshot}:{entity:Entity;snapshot:Snapshot}){const linked=linkedRecords(snapshot,product,entity.id);return <section className="sub"><h3>Linked records <span>{linked.length}</span></h3>{linked.slice(0,8).map(item=><p key={item.id}><b>{item.title}</b><small>{item.kind} · {item.status}</small></p>)}{linked.length===0&&<small>No inbound links yet.</small>}</section>}
+function History({entity,snapshot}:{entity:Entity;snapshot:Snapshot}){const events=snapshot.audit.filter(event=>event.entityIds.includes(entity.id)).toReversed().slice(0,8);return <section className="sub"><h3>Audit history <span>{events.length}</span></h3>{events.map(event=><p key={event.id}><b>{event.summary}</b><small>{event.actor} · {new Date(event.at).toLocaleString()}</small></p>)}{events.length===0&&<small>No commands recorded yet.</small>}</section>}
 export default App
