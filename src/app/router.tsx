@@ -5,4 +5,5 @@ const children: RouteObject[] = [{ index: true, lazy: async () => ({ Component: 
 children.splice(2, 0, { path: 'control-ledger', lazy: async () => ({ Component: (await import('../finance/ControlLedgerPage')).ControlLedgerPage }) });
 children.splice(3,0,{path:'liquidity-control',lazy:async()=>({Component:(await import('../liquidity-control/LiquidityControlPage')).LiquidityControlPage})});
 children.splice(4,0,{path:'reconciliation-control',lazy:async()=>({Component:(await import('../reconciliation-control/ReconciliationControlPage')).ReconciliationControlPage})});
+children.splice(5,0,{path:'period-governance',lazy:async()=>({Component:(await import('../period-governance/PeriodGovernancePage')).PeriodGovernancePage})});
 export const browserRouter = createBrowserRouter([{ path: '/', Component: AppShell, HydrateFallback: RouteLoading, children }]);
