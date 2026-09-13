@@ -7,4 +7,5 @@ children.splice(3,0,{path:'liquidity-control',lazy:async()=>({Component:(await i
 children.splice(4,0,{path:'reconciliation-control',lazy:async()=>({Component:(await import('../reconciliation-control/ReconciliationControlPage')).ReconciliationControlPage})});
 children.splice(5,0,{path:'period-governance',lazy:async()=>({Component:(await import('../period-governance/PeriodGovernancePage')).PeriodGovernancePage})});
 children.splice(6,0,{path:'beneficiary-control',lazy:async()=>({Component:(await import('../beneficiary-control/BeneficiaryControlPage')).BeneficiaryControlPage})});
+children.splice(7,0,{path:'settlement-close',lazy:async()=>({Component:(await import('../settlement-close/SettlementClosePage')).SettlementClosePage})});
 export const browserRouter = createBrowserRouter([{ path: '/', Component: AppShell, HydrateFallback: RouteLoading, children }]);
