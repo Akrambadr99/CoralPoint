@@ -17,4 +17,5 @@ children.splice(13,0,{path:'tax-remittance',lazy:async()=>({Component:(await imp
 children.splice(14,0,{path:'asset-capitalization',lazy:async()=>({Component:(await import('../asset-capitalization/AssetCapitalizationPage')).AssetCapitalizationPage})});
 children.splice(15,0,{path:'customer-credit',lazy:async()=>({Component:(await import('../customer-credit/CustomerCreditPage')).CustomerCreditPage})});
 children.splice(16,0,{path:'collections-allocation',lazy:async()=>({Component:(await import('../collections-allocation/CollectionsAllocationPage')).CollectionsAllocationPage})});
+children.splice(17,0,{path:'intercompany-netting',lazy:async()=>({Component:(await import('../intercompany-netting/IntercompanyNettingPage')).IntercompanyNettingPage})});
 export const browserRouter = createBrowserRouter([{ path: '/', Component: AppShell, HydrateFallback: RouteLoading, children }]);
