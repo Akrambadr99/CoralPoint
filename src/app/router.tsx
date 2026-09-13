@@ -9,4 +9,5 @@ children.splice(5,0,{path:'period-governance',lazy:async()=>({Component:(await i
 children.splice(6,0,{path:'beneficiary-control',lazy:async()=>({Component:(await import('../beneficiary-control/BeneficiaryControlPage')).BeneficiaryControlPage})});
 children.splice(7,0,{path:'settlement-close',lazy:async()=>({Component:(await import('../settlement-close/SettlementClosePage')).SettlementClosePage})});
 children.splice(8,0,{path:'chargeback-reserve',lazy:async()=>({Component:(await import('../chargeback-reserve/ChargebackReservePage')).ChargebackReservePage})});
+children.splice(9,0,{path:'treasury-sweeps',lazy:async()=>({Component:(await import('../treasury-sweeps/TreasurySweepsPage')).TreasurySweepsPage})});
 export const browserRouter = createBrowserRouter([{ path: '/', Component: AppShell, HydrateFallback: RouteLoading, children }]);
