@@ -104,3 +104,5 @@ test('balanced journal follows maker checker posting and persists', async ({ pag
   await expect(page.getByText('posted · operating 510000 cents')).toBeVisible();
   await expect(page.getByRole('region', { name: 'Control ledger history' })).toContainText('journal-posted');
 });
+
+test('forecast funding posts paired entries after three-party approval',async({page})=>{await page.goto('/liquidity-control');const role=page.getByLabel('Liquidity-control role');await page.getByRole('button',{name:'Request forecast funding'}).click();await role.selectOption('Approver');await page.getByRole('button',{name:'Approve forecast funding'}).click();await role.selectOption('Controller');await page.getByRole('button',{name:'Release forecast funding'}).click();await page.reload();await expect(page.getByRole('heading',{name:'Funding request'}).locator('xpath=ancestor::section')).toContainText('released');await expect(page.getByRole('heading',{name:'Cash position'}).locator('xpath=ancestor::section')).toContainText('2 paired ledger entries');await expect(page.getByRole('region',{name:'Liquidity-control history'})).toContainText('funding-released')});
