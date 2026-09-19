@@ -6,7 +6,7 @@ export interface PaymentRunState {
   invoices: { id: string; beneficiaryId: string; amount: number; dueOn: string; version: number; status: 'approved' | 'selected' | 'paid' | 'payment-failed' }[];
   beneficiaries: { id: string; accountLast4: string; version: number; status: 'verified' | 'blocked' }[];
   run: null | { id: string; status: 'draft' | 'beneficiaries-verified' | 'approved' | 'submitted' | 'partially-rejected' | 'recovered' | 'reconciled'; invoiceIds: string[]; total: number; accountVersion: number; invoiceVersions: Record<string, number>; beneficiaryVersions: Record<string, number>; maker: string; reviewer?: string; approver?: string; bankReference?: string };
-  payments: { id: string; invoiceId: string; amount: number; status: 'submitted' | 'settled' | 'rejected' | 'recovery-approved'; bankCode?: string }[];
+  payments: { id: string; invoiceId: string; amount: number; status: 'submitted' | 'settled' | 'rejected' | 'recovery-approved'; bankCode?: string; correctionReference?: string }[];
   postings: { id: string; invoiceId: string; debit: string; credit: string; amount: number; immutable: true }[];
   events: { id: string; action: string; actor: string; detail: string }[];
 }
@@ -95,12 +95,26 @@ export function applyBankResults(state: PaymentRunState, command: Meta & { resul
   return finish(next, command, 'bank-results-applied', run.status);
 }
 
+export function correctRejectedBeneficiary(state: PaymentRunState, command: Meta & { invoiceId: string; accountLast4: string; reference: string }) {
+  assert(command.actor.role === 'Beneficiary Reviewer', 'Only beneficiary reviewers can correct rejected payees.');
+  const next = begin(state, command), run = currentRun(next);
+  assert(run.status === 'partially-rejected', 'Partially rejected run is required.');
+  const payment = next.payments.find((item) => item.invoiceId === command.invoiceId);
+  assert(payment?.status === 'rejected' && payment.bankCode === 'ACCOUNT-CLOSED', 'Account-closed rejected payment is required.');
+  assert(/^\d{4}$/.test(command.accountLast4) && command.reference.trim().length >= 12, 'Verified beneficiary correction evidence is required.');
+  const item = invoice(next, command.invoiceId), payee = beneficiary(next, item.beneficiaryId);
+  payee.accountLast4 = command.accountLast4; payee.version += 1; payee.status = 'verified';
+  run.beneficiaryVersions[payee.id] = payee.version; payment.correctionReference = command.reference.trim();
+  return finish(next, command, 'rejected-beneficiary-corrected', `${payee.id}:${command.accountLast4}`);
+}
+
 export function approveRejectedRecovery(state: PaymentRunState, command: Meta & { invoiceId: string }) {
   assert(command.actor.role === 'Payments Approver', 'Only payment approvers can approve recovery.');
   const next = begin(state, command), run = currentRun(next);
   assert(run.status === 'partially-rejected', 'Partially rejected run is required.');
   const payment = next.payments.find((item) => item.invoiceId === command.invoiceId);
   assert(payment?.status === 'rejected', 'Rejected payment is required.');
+  assert(payment.bankCode !== 'ACCOUNT-CLOSED' || payment.correctionReference, 'Account-closed rejection requires verified beneficiary correction.');
   const item = invoice(next, command.invoiceId), payee = beneficiary(next, item.beneficiaryId);
   assert(payee.status === 'verified', 'Beneficiary must be reverified before recovery.');
   payment.status = 'recovery-approved'; delete payment.bankCode; item.status = 'selected';
