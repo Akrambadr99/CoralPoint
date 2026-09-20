@@ -137,3 +137,6 @@ test('activated beneficiary resets reserved payment approval for renewed review'
 
 
 test('shows cross-period reporting delivery gaps',async({page})=>{await page.goto('/period-governance');const calendar=page.getByRole('region',{name:'Reporting calendar'});await expect(calendar).toContainText('2026-07 · 50% complete · missing Regulator');await expect(calendar).toContainText('2026-08 · 0% complete');});
+
+
+test('finance controller schedules immutable statement correction and redistribution',async({page})=>{await page.goto('/period-governance');await page.getByLabel('Reporting role').selectOption('Finance Controller');await page.getByRole('button',{name:'Request July statement amendment'}).click();await expect(page.getByRole('status')).toContainText('redistribution scheduled');await expect(page.getByRole('list',{name:'Statement amendment history'})).toContainText('FS-2026-07-R01 to FS-2026-07-R02');await page.reload();await expect(page.getByRole('list',{name:'Statement amendment history'})).toContainText('redeliver Regulator');});
