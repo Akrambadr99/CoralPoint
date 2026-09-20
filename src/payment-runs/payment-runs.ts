@@ -1,10 +1,11 @@
+import type { BeneficiaryState } from '../beneficiary-control/beneficiary-control';
 export type PaymentRunRole = 'Payments Maker' | 'Beneficiary Reviewer' | 'Payments Approver' | 'Bank Operator' | 'Reconciliation Analyst';
 
 export interface PaymentRunState {
   revision: number;
   account: { id: string; availableBalance: number; reservedBalance: number; version: number };
   invoices: { id: string; beneficiaryId: string; amount: number; dueOn: string; version: number; status: 'approved' | 'selected' | 'paid' | 'payment-failed' }[];
-  beneficiaries: { id: string; accountLast4: string; version: number; status: 'verified' | 'blocked' }[];
+  beneficiaries: { id: string; accountLast4: string; version: number; controlVersion?: number; status: 'verified' | 'blocked' }[];
   run: null | { id: string; status: 'draft' | 'beneficiaries-verified' | 'approved' | 'submitted' | 'partially-rejected' | 'recovered' | 'reconciled'; invoiceIds: string[]; total: number; accountVersion: number; invoiceVersions: Record<string, number>; beneficiaryVersions: Record<string, number>; maker: string; reviewer?: string; approver?: string; bankReference?: string };
   payments: { id: string; invoiceId: string; amount: number; status: 'submitted' | 'settled' | 'rejected' | 'recovery-approved'; bankCode?: string; correctionReference?: string }[];
   postings: { id: string; invoiceId: string; debit: string; credit: string; amount: number; immutable: true }[];
@@ -21,7 +22,7 @@ export const initialPaymentRunState: PaymentRunState = {
   ],
   beneficiaries: [
     { id: 'BEN-ALPHA', accountLast4: '8012', version: 7, status: 'verified' },
-    { id: 'BEN-BETA', accountLast4: '1149', version: 9, status: 'verified' },
+    { id: 'BEN-BETA', accountLast4: '1149', version: 9, controlVersion: 2, status: 'verified' },
     { id: 'BEN-GAMMA', accountLast4: '7720', version: 4, status: 'verified' },
   ],
   run: null,
@@ -71,6 +72,19 @@ export function approvePaymentRun(state: PaymentRunState, command: Meta) {
   assert(run.total <= next.account.availableBalance - next.account.reservedBalance, 'Funding account no longer covers the payment run.');
   next.account.reservedBalance += run.total; next.account.version += 1; run.accountVersion = next.account.version; run.status = 'approved'; run.approver = command.actor.id;
   return finish(next, command, 'payment-run-approved', run.id);
+}
+
+export function synchronizeActivatedBeneficiary(state: PaymentRunState, beneficiaryControl: BeneficiaryState, command: Meta) {
+  assert(command.actor.role === 'Beneficiary Reviewer', 'Only beneficiary reviewers can synchronize controlled beneficiary changes.');
+  const next = begin(state, command), payee = beneficiary(next, 'BEN-BETA'), request = beneficiaryControl.request;
+  assert(request?.status === 'activated' && beneficiaryControl.beneficiary.status === 'active', 'Activated beneficiary control is required.');
+  assert((payee.controlVersion ?? 0) < beneficiaryControl.beneficiary.version, 'Beneficiary control is already synchronized.');
+  assert(!next.run || !['submitted', 'partially-rejected', 'recovered', 'reconciled'].includes(next.run.status), 'Submitted payment execution requires its dedicated recovery workflow.');
+  const digits = beneficiaryControl.beneficiary.account.replace(/\D/g, ''); assert(digits.length >= 4, 'Controlled beneficiary account is invalid.');
+  if (next.run?.status === 'approved') { next.account.reservedBalance -= next.run.total; next.account.version += 1; next.run.accountVersion = next.account.version; }
+  payee.accountLast4 = digits.slice(-4); payee.version += 1; payee.controlVersion = beneficiaryControl.beneficiary.version;
+  if (next.run) { next.run.status = 'draft'; next.run.beneficiaryVersions[payee.id] = payee.version; delete next.run.reviewer; delete next.run.approver; }
+  return finish(next, command, 'activated-beneficiary-synchronized', `${payee.id}:${payee.accountLast4}`);
 }
 
 export function submitPaymentRun(state: PaymentRunState, command: Meta & { bankReference: string }) {
