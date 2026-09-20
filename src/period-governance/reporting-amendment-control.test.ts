@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { initialReportingCalendarState, requestStatementAmendment } from './ReportingAmendmentControl'
+import { closeStatementAmendment, initialReportingCalendarState, requestStatementAmendment } from './ReportingAmendmentControl'
 
 const command = { id: 'amend-1', expectedRevision: 0, role: 'Finance Controller' as const, periodId: '2026-07', proposedReference: 'FS-2026-07-R02', affectedAudiences: ['Regulator'], reason: 'Regulatory classification requires corrected statement disclosure.', reviewOn: '2026-10-22', publicationOn: '2026-10-24', asOf: '2026-10-20' }
 describe('statement amendment control', () => {
   it('schedules an amendment without mutating published history', () => { const before = structuredClone(initialReportingCalendarState.periods); const next = requestStatementAmendment(initialReportingCalendarState, command); expect(next.periods).toEqual(before); expect(next.amendments[0]).toMatchObject({ supersededReference: 'FS-2026-07-R01', status: 'review-scheduled', immutablePublicationSnapshot: true }) })
   it('rejects unauthorized and stale correction requests', () => { expect(() => requestStatementAmendment(initialReportingCalendarState, { ...command, role: 'Reporting Analyst' })).toThrow('finance controller'); expect(() => requestStatementAmendment(initialReportingCalendarState, { ...command, expectedRevision: 4 })).toThrow('changed') })
   it('does not duplicate a retried amendment command', () => { const next = requestStatementAmendment(initialReportingCalendarState, command); expect(requestStatementAmendment(next, command)).toBe(next) })
+})
+describe('statement amendment closure', () => {
+  const closure = { id: 'close-1', expectedRevision: 1, role: 'Finance Controller' as const, amendmentId: 'amend-1', approvalReference: 'APP-1', deliveryEvidence: { Regulator: 'DEL-1' }, acknowledgementEvidence: { Regulator: 'ACK-1' }, closedBy: 'controller', closedOn: '2026-10-25' }
+  it('publishes the replacement and retains immutable original lineage', () => { const active = requestStatementAmendment(initialReportingCalendarState, command); const closed = closeStatementAmendment(active, closure); expect(closed.periods.find((item) => item.periodId === '2026-07')).toMatchObject({ currentReference: 'FS-2026-07-R02', supersedes: 'FS-2026-07-R01', deliveredAudiences: ['Audit Committee', 'Regulator'] }); expect(closed.closures[0]).toMatchObject({ originalReference: 'FS-2026-07-R01', immutable: true }) })
+  it('blocks missing acknowledgement, stale, unauthorized, and duplicate closure', () => { const active = requestStatementAmendment(initialReportingCalendarState, command); expect(() => closeStatementAmendment(active, { ...closure, acknowledgementEvidence: {} })).toThrow('Regulator'); expect(() => closeStatementAmendment(active, { ...closure, expectedRevision: 0 })).toThrow('changed'); expect(() => closeStatementAmendment(active, { ...closure, role: 'Reporting Analyst' })).toThrow('finance controller'); const closed = closeStatementAmendment(active, closure); expect(closeStatementAmendment(closed, closure)).toBe(closed) })
 })
