@@ -15,8 +15,11 @@ export interface ReportingAmendment {
 }
 export interface AmendmentClosure { id: string; amendmentId: string; periodId: string; originalReference: string; replacementReference: string; accountRevision: number; approvalReference: string; deliveryEvidence: Record<string, string>; acknowledgementEvidence: Record<string, string>; closedBy: string; closedOn: string; immutable: true }
 export interface AudienceDeliveryAttempt { id: string; amendmentId: string; publicationReference: string; audience: string; attemptNumber: number; status: 'failed' | 'delivered'; deliveryEvidence: string | null; acknowledgement: string | null; failureReason: string | null; attemptedOn: string; retryOf: string | null; immutable: true }
-export interface ReportingCalendarState { revision: number; periods: ReportingPeriod[]; amendments: ReportingAmendment[]; deliveryAttempts: AudienceDeliveryAttempt[]; closures: AmendmentClosure[] }
-export const initialReportingCalendarState: ReportingCalendarState = { revision: 0, periods: structuredClone(seededReportingCalendar), amendments: [], deliveryAttempts: [], closures: [] }
+export interface StatementPublication { id: string; periodId: string; accountRevision: number; reference: string; status: 'current' | 'planned' | 'superseded'; supersedes: string | null; requiredAudiences: string[]; createdOn: string; amendmentId: string | null; immutable: true }
+export interface AudienceAcknowledgement { id: string; publicationReference: string; audience: string; deliveryAttemptId: string; evidence: string; acknowledgedOn: string; immutable: true }
+export interface ReportingCalendarState { revision: number; periods: ReportingPeriod[]; publications: StatementPublication[]; amendments: ReportingAmendment[]; deliveryAttempts: AudienceDeliveryAttempt[]; acknowledgements: AudienceAcknowledgement[]; closures: AmendmentClosure[] }
+const seededPublications: StatementPublication[] = seededReportingCalendar.flatMap((period) => period.currentReference ? [{ id: `publication:${period.currentReference}`, periodId: period.periodId, accountRevision: period.accountRevision, reference: period.currentReference, status: 'current' as const, supersedes: period.supersedes ?? null, requiredAudiences: [...period.requiredAudiences], createdOn: period.periodId, amendmentId: null, immutable: true as const }] : [])
+export const initialReportingCalendarState: ReportingCalendarState = { revision: 0, periods: structuredClone(seededReportingCalendar), publications: seededPublications, amendments: [], deliveryAttempts: [], acknowledgements: [], closures: [] }
 interface RequestAmendment { id: string; expectedRevision: number; role: ReportingControlRole; periodId: string; proposedReference: string; affectedAudiences: string[]; reason: string; reviewOn: string; publicationOn: string; asOf: string }
 
 export function requestStatementAmendment(state: ReportingCalendarState, command: RequestAmendment) {
@@ -30,6 +33,7 @@ export function requestStatementAmendment(state: ReportingCalendarState, command
   if (command.proposedReference === period.currentReference) throw new Error('Amendment must use a new publication reference.')
   const next = structuredClone(state)
   next.amendments.push({ id: command.id, periodId: period.periodId, supersededReference: period.currentReference, proposedReference: command.proposedReference, affectedAudiences: [...command.affectedAudiences], reason: command.reason.trim(), reviewOn: command.reviewOn, publicationOn: command.publicationOn, status: 'review-scheduled', immutablePublicationSnapshot: true })
+  next.publications.push({ id: `publication:${command.proposedReference}`, periodId: period.periodId, accountRevision: period.accountRevision, reference: command.proposedReference, status: 'planned', supersedes: period.currentReference, requiredAudiences: [...period.requiredAudiences], createdOn: command.publicationOn, amendmentId: command.id, immutable: true })
   next.revision += 1
   return next
 }
@@ -47,6 +51,7 @@ export function recordAudienceDelivery(state: ReportingCalendarState, command: R
   const attemptNumber = state.deliveryAttempts.filter((item) => item.amendmentId === command.amendmentId && item.audience === command.audience).length + 1
   const next = structuredClone(state)
   next.deliveryAttempts.push({ ...command, attemptNumber, immutable: true })
+  if (command.status === 'delivered' && command.acknowledgement) next.acknowledgements.push({ id: `${command.id}:ack`, publicationReference: command.publicationReference, audience: command.audience, deliveryAttemptId: command.id, evidence: command.acknowledgement, acknowledgedOn: command.attemptedOn, immutable: true })
   next.revision += 1
   return next
 }
@@ -72,9 +77,16 @@ export function closeStatementAmendment(state: ReportingCalendarState, command: 
   nextPeriod.supersedes = amendment.supersededReference
   nextPeriod.currentReference = amendment.proposedReference
   nextPeriod.deliveredAudiences = [...new Set([...period.deliveredAudiences, ...amendment.affectedAudiences])]
+  const priorPublication = next.publications.find((item) => item.reference === amendment.supersededReference)
+  const replacementPublication = next.publications.find((item) => item.reference === amendment.proposedReference)
+  if (priorPublication) priorPublication.status = 'superseded'
+  if (replacementPublication) replacementPublication.status = 'current'
   next.revision += 1
   return next
 }
+
+export function getPublicationHistory(state: ReportingCalendarState, periodId: string) { return state.publications.filter((item) => item.periodId === periodId).map((publication) => ({ publication, deliveries: state.deliveryAttempts.filter((item) => item.publicationReference === publication.reference), acknowledgements: state.acknowledgements.filter((item) => item.publicationReference === publication.reference) })) }
+export function getOutstandingAudienceDelivery(state: ReportingCalendarState, publicationReference: string) { const publication = state.publications.find((item) => item.reference === publicationReference); if (!publication) return []; return publication.requiredAudiences.filter((audience) => !state.acknowledgements.some((item) => item.publicationReference === publicationReference && item.audience === audience)) }
 
 export function publicationLineage(state: ReportingCalendarState, periodId: string) {
   const period = state.periods.find((item) => item.periodId === periodId)
@@ -90,10 +102,30 @@ export function publicationLineage(state: ReportingCalendarState, periodId: stri
   }
 }
 
-export class ReportingCalendarRepository {
+export interface ReportingPersistence { load(): ReportingCalendarState | null; save(state: ReportingCalendarState): void }
+export class BrowserReportingPersistence implements ReportingPersistence {
   static key = 'ledgerspring:reporting-amendments:v2'
   private readonly storage: Pick<Storage, 'getItem' | 'setItem'>
   constructor(storage: Pick<Storage, 'getItem' | 'setItem'>) { this.storage = storage }
-  read(): ReportingCalendarState { const raw = this.storage.getItem(ReportingCalendarRepository.key); return raw ? JSON.parse(raw) as ReportingCalendarState : structuredClone(initialReportingCalendarState) }
-  dispatch(command: RequestAmendment | RecordAudienceDelivery | CloseStatementAmendment) { const current = this.read(); const next = 'approvalReference' in command ? closeStatementAmendment(current, command) : 'audience' in command ? recordAudienceDelivery(current, command) : requestStatementAmendment(current, command); if (next !== current) this.storage.setItem(ReportingCalendarRepository.key, JSON.stringify(next)); return next }
+  load() {
+    const raw = this.storage.getItem(BrowserReportingPersistence.key)
+    if (!raw) return null
+    const saved = JSON.parse(raw) as Partial<ReportingCalendarState>
+    const amendments = saved.amendments ?? []
+    const periods = saved.periods ?? structuredClone(seededReportingCalendar)
+    const publications = saved.publications ?? [
+      ...seededPublications.map((publication) => ({ ...structuredClone(publication), status: periods.some((period) => period.currentReference === publication.reference) ? 'current' as const : 'superseded' as const })),
+      ...amendments.map((amendment) => ({ id: `publication:${amendment.proposedReference}`, periodId: amendment.periodId, accountRevision: periods.find((period) => period.periodId === amendment.periodId)?.accountRevision ?? 0, reference: amendment.proposedReference, status: amendment.status === 'closed' ? 'current' as const : 'planned' as const, supersedes: amendment.supersededReference, requiredAudiences: [...(periods.find((period) => period.periodId === amendment.periodId)?.requiredAudiences ?? amendment.affectedAudiences)], createdOn: amendment.publicationOn, amendmentId: amendment.id, immutable: true as const })),
+    ]
+    const deliveryAttempts = saved.deliveryAttempts ?? []
+    const acknowledgements = saved.acknowledgements ?? deliveryAttempts.filter((attempt) => attempt.status === 'delivered' && attempt.acknowledgement).map((attempt) => ({ id: `${attempt.id}:ack`, publicationReference: attempt.publicationReference, audience: attempt.audience, deliveryAttemptId: attempt.id, evidence: attempt.acknowledgement ?? '', acknowledgedOn: attempt.attemptedOn, immutable: true as const }))
+    return { ...(saved as ReportingCalendarState), periods, amendments, deliveryAttempts, publications, acknowledgements, closures: saved.closures ?? [] }
+  }
+  save(state: ReportingCalendarState) { this.storage.setItem(BrowserReportingPersistence.key, JSON.stringify(state)) }
+}
+export class ReportingCalendarRepository {
+  private readonly persistence: ReportingPersistence
+  constructor(persistence: ReportingPersistence) { this.persistence = persistence }
+  read(): ReportingCalendarState { return this.persistence.load() ?? structuredClone(initialReportingCalendarState) }
+  dispatch(command: RequestAmendment | RecordAudienceDelivery | CloseStatementAmendment) { const current = this.read(); const next = 'approvalReference' in command ? closeStatementAmendment(current, command) : 'audience' in command ? recordAudienceDelivery(current, command) : requestStatementAmendment(current, command); if (next !== current) this.persistence.save(next); return next }
 }
