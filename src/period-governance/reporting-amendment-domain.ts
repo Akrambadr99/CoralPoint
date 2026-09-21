@@ -122,6 +122,17 @@ export function browsePublicationLineage(state: ReportingCalendarState, filter: 
   }).map((publication) => ({ publication, amendment: publication.amendmentId ? state.amendments.find((item) => item.id === publication.amendmentId) ?? null : null, outstandingAudiences: getOutstandingAudienceDelivery(state, publication.reference), deliveryAttempts: state.deliveryAttempts.filter((item) => item.publicationReference === publication.reference), acknowledgements: state.acknowledgements.filter((item) => item.publicationReference === publication.reference), supersededBy: state.publications.find((item) => item.supersedes === publication.reference)?.reference ?? null }))
 }
 
+export function compareStatementPublications(state: ReportingCalendarState, originalReference: string, correctedReference: string) {
+  const original = state.publications.find((item) => item.reference === originalReference)
+  const corrected = state.publications.find((item) => item.reference === correctedReference)
+  if (!original || !corrected) return null
+  if (original.periodId !== corrected.periodId) return null
+  const originalDelivered = state.deliveryAttempts.filter((item) => item.publicationReference === originalReference && item.status === 'delivered').map((item) => item.audience)
+  const correctedDelivered = state.deliveryAttempts.filter((item) => item.publicationReference === correctedReference && item.status === 'delivered').map((item) => item.audience)
+  const amendment = corrected.amendmentId ? state.amendments.find((item) => item.id === corrected.amendmentId) ?? null : null
+  return { periodId: original.periodId, original: { reference: original.reference, accountRevision: original.accountRevision, status: original.status, deliveredAudiences: originalDelivered }, corrected: { reference: corrected.reference, accountRevision: corrected.accountRevision, status: corrected.status, deliveredAudiences: correctedDelivered }, amendmentReason: amendment?.reason ?? null, newlyRequiredAudiences: corrected.requiredAudiences.filter((item) => !original.requiredAudiences.includes(item)), outstandingAudienceDelivery: getOutstandingAudienceDelivery(state, corrected.reference), sameAccountRevision: original.accountRevision === corrected.accountRevision }
+}
+
 export interface ReportingPersistence { load(): ReportingCalendarState | null; save(state: ReportingCalendarState): void }
 export class BrowserReportingPersistence implements ReportingPersistence {
   static key = 'ledgerspring:reporting-amendments:v2'

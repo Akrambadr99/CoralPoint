@@ -3,6 +3,8 @@ import { reportingCalendar } from "./reporting-calendar";
 import {
   browsePublicationLineage,
   BrowserReportingPersistence,
+  compareStatementPublications,
+  getReportingPublicationView,
   ReportingCalendarRepository,
   type ReportingControlRole,
 } from "./reporting-amendment-domain";
@@ -18,9 +20,14 @@ export function ReportingAmendmentControl() {
   const [role, setRole] = useState<ReportingControlRole>("Reporting Analyst");
   const [message, setMessage] = useState("");
   const [lineageState, setLineageState] = useState<"all" | "current" | "superseded" | "outstanding">("all");
+  const [selectedPeriod, setSelectedPeriod] = useState("2026-07");
   const feedback = useRef<HTMLParagraphElement>(null);
   const calendar = reportingCalendar(state.periods);
   const lineage = browsePublicationLineage(state, lineageState === "outstanding" ? { audienceState: "outstanding" } : lineageState === "all" ? {} : { status: lineageState });
+  const selectedView = getReportingPublicationView(state, selectedPeriod);
+  const currentPublication = selectedView.current?.publication;
+  const precedingPublication = currentPublication?.supersedes ? state.publications.find((item) => item.reference === currentPublication.supersedes) : undefined;
+  const comparison = precedingPublication && currentPublication ? compareStatementPublications(state, precedingPublication.reference, currentPublication.reference) : null;
   const request = () => {
     try {
       setState(
@@ -131,6 +138,7 @@ export function ReportingAmendmentControl() {
             : "all audiences delivered"}
         </p>
       ))}
+      <div className="cards"><section aria-label="Reporting periods"><h3>Reporting periods</h3><ol>{calendar.map((item) => <li key={item.periodId}><button aria-pressed={selectedPeriod === item.periodId} onClick={() => { setSelectedPeriod(item.periodId); }}>{item.periodId}</button> · {item.missingAudiences.length ? `missing ${item.missingAudiences.join(", ")}` : "distribution complete"}</li>)}</ol></section><section aria-label="Selected publication detail"><h3>{selectedPeriod} publication detail</h3><p>Current {currentPublication?.reference ?? "none"} · account revision {currentPublication?.accountRevision ?? "none"} · unresolved amendments {selectedView.unresolvedAmendments.length}</p><ol>{selectedView.history.map((item) => <li key={item.publication.id}>{item.publication.reference} · {item.publication.status} · deliveries {item.deliveries.length} · acknowledgements {item.acknowledgements.length}</li>)}</ol>{comparison && <p aria-label="Publication comparison">Original {comparison.original.reference} ({comparison.original.status}) → corrected {comparison.corrected.reference} ({comparison.corrected.status}) · account revision {comparison.sameAccountRevision ? "unchanged" : "changed"} · amendment {comparison.amendmentReason ?? "none"} · delivery outstanding {comparison.outstandingAudienceDelivery.join(", ") || "none"}</p>}</section></div>
       <label>
         Publication lineage
         <select value={lineageState} onChange={(event) => { setLineageState(event.target.value as typeof lineageState); }}>
