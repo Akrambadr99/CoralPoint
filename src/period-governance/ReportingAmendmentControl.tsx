@@ -21,6 +21,7 @@ export function ReportingAmendmentControl() {
   const [message, setMessage] = useState("");
   const [lineageState, setLineageState] = useState<"all" | "current" | "superseded" | "outstanding">("all");
   const [selectedPeriod, setSelectedPeriod] = useState("2026-07");
+  const [selectedPackageId, setSelectedPackageId] = useState<string | null>(null);
   const feedback = useRef<HTMLParagraphElement>(null);
   const calendar = reportingCalendar(state.periods);
   const lineage = browsePublicationLineage(state, lineageState === "outstanding" ? { audienceState: "outstanding" } : lineageState === "all" ? {} : { status: lineageState });
@@ -28,6 +29,8 @@ export function ReportingAmendmentControl() {
   const currentPublication = selectedView.current?.publication;
   const precedingPublication = currentPublication?.supersedes ? state.publications.find((item) => item.reference === currentPublication.supersedes) : undefined;
   const comparison = precedingPublication && currentPublication ? compareStatementPublications(state, precedingPublication.reference, currentPublication.reference) : null;
+  const selectedPackage = state.distributionPackages.find((item) => item.id === selectedPackageId) ?? state.distributionPackages.at(-1);
+  const preparePackage = () => { if (!currentPublication) return; try { const id = crypto.randomUUID(); setState(repository.dispatch({ id, expectedRevision: state.revision, role, publicationReference: currentPublication.reference, preparedBy: "Finance controller", preparedOn: "2026-10-26" })); setSelectedPackageId(id); setMessage("Distribution package prepared against the selected publication revision."); } catch (error) { setMessage(error instanceof Error ? error.message : "Distribution package failed."); } queueMicrotask(() => feedback.current?.focus()); };
   const request = () => {
     try {
       setState(
@@ -148,6 +151,9 @@ export function ReportingAmendmentControl() {
       <ol aria-label="Publication lineage results">
         {lineage.map((item) => <li key={item.publication.id}>{item.publication.reference} · {item.publication.status} · supersedes {item.publication.supersedes ?? "none"} · missing {item.outstandingAudiences.join(", ") || "none"}</li>)}
       </ol>
+      <button disabled={role !== "Finance Controller" || !currentPublication} onClick={preparePackage}>Prepare selected publication distribution</button>
+      {selectedPackage && <section aria-label="Distribution package preview"><h3>{selectedPackage.publicationReference} distribution</h3><p>Period {selectedPackage.periodId} · account revision {selectedPackage.accountRevision} · source revision {selectedPackage.sourceRevision} · supersedes {selectedPackage.supersedes ?? "none"}</p><p>Delivered {selectedPackage.deliveredAudiences.join(", ") || "none"} · acknowledged {selectedPackage.acknowledgedAudiences.join(", ") || "none"} · outstanding {selectedPackage.outstandingAudiences.join(", ") || "none"}</p><a download={`distribution-${selectedPackage.id}.json`} href={`data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(selectedPackage, null, 2))}`}>Export distribution manifest</a></section>}
+      <ol aria-label="Distribution package history">{state.distributionPackages.map((item) => <li key={item.id}><button onClick={() => { setSelectedPackageId(item.id); }}>{item.publicationReference} · {item.preparedOn} · {item.outstandingAudiences.length} outstanding</button></li>)}</ol>
       <button
         disabled={role !== "Finance Controller" || state.amendments.length > 0}
         onClick={request}

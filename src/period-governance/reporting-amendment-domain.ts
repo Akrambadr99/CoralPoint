@@ -17,9 +17,26 @@ export interface AmendmentClosure { id: string; amendmentId: string; periodId: s
 export interface AudienceDeliveryAttempt { id: string; amendmentId: string; publicationReference: string; audience: string; attemptNumber: number; status: 'failed' | 'delivered'; deliveryEvidence: string | null; acknowledgement: string | null; failureReason: string | null; attemptedOn: string; retryOf: string | null; immutable: true }
 export interface StatementPublication { id: string; periodId: string; accountRevision: number; reference: string; status: 'current' | 'planned' | 'superseded'; supersedes: string | null; requiredAudiences: string[]; createdOn: string; amendmentId: string | null; immutable: true }
 export interface AudienceAcknowledgement { id: string; publicationReference: string; audience: string; deliveryAttemptId: string; evidence: string; acknowledgedOn: string; immutable: true }
-export interface ReportingCalendarState { revision: number; periods: ReportingPeriod[]; publications: StatementPublication[]; amendments: ReportingAmendment[]; deliveryAttempts: AudienceDeliveryAttempt[]; acknowledgements: AudienceAcknowledgement[]; closures: AmendmentClosure[] }
+export interface ReportingDistributionPackage { id: string; publicationReference: string; periodId: string; accountRevision: number; sourceRevision: number; supersedes: string | null; amendmentId: string | null; requiredAudiences: string[]; deliveredAudiences: string[]; acknowledgedAudiences: string[]; outstandingAudiences: string[]; closureId: string | null; preparedBy: string; preparedOn: string; immutable: true }
+export interface ReportingCalendarState { revision: number; periods: ReportingPeriod[]; publications: StatementPublication[]; amendments: ReportingAmendment[]; deliveryAttempts: AudienceDeliveryAttempt[]; acknowledgements: AudienceAcknowledgement[]; closures: AmendmentClosure[]; distributionPackages: ReportingDistributionPackage[] }
 const seededPublications: StatementPublication[] = seededReportingCalendar.flatMap((period) => period.currentReference ? [{ id: `publication:${period.currentReference}`, periodId: period.periodId, accountRevision: period.accountRevision, reference: period.currentReference, status: 'current' as const, supersedes: period.supersedes ?? null, requiredAudiences: [...period.requiredAudiences], createdOn: period.periodId, amendmentId: null, immutable: true as const }] : [])
-export const initialReportingCalendarState: ReportingCalendarState = { revision: 0, periods: structuredClone(seededReportingCalendar), publications: seededPublications, amendments: [], deliveryAttempts: [], acknowledgements: [], closures: [] }
+export const initialReportingCalendarState: ReportingCalendarState = { revision: 0, periods: structuredClone(seededReportingCalendar), publications: seededPublications, amendments: [], deliveryAttempts: [], acknowledgements: [], closures: [], distributionPackages: [] }
+
+interface PrepareDistributionPackage { id: string; expectedRevision: number; role: ReportingControlRole; publicationReference: string; preparedBy: string; preparedOn: string }
+export function prepareReportingDistributionPackage(state: ReportingCalendarState, command: PrepareDistributionPackage) {
+  if (state.distributionPackages.some((item) => item.id === command.id)) return state
+  if (state.revision !== command.expectedRevision) throw new Error('Reporting calendar changed. Refresh before preparing distribution.')
+  if (command.role !== 'Finance Controller') throw new Error('Only the finance controller can prepare a governed distribution package.')
+  const publication = state.publications.find((item) => item.reference === command.publicationReference)
+  if (!publication || publication.status === 'planned') throw new Error('A published statement revision is required for distribution.')
+  const period = state.periods.find((item) => item.periodId === publication.periodId)
+  const delivered = publication.amendmentId ? state.deliveryAttempts.filter((item) => item.publicationReference === publication.reference && item.status === 'delivered').map((item) => item.audience) : period?.deliveredAudiences ?? []
+  const acknowledged = state.acknowledgements.filter((item) => item.publicationReference === publication.reference).map((item) => item.audience)
+  const next = structuredClone(state)
+  next.distributionPackages.push({ id: command.id, publicationReference: publication.reference, periodId: publication.periodId, accountRevision: publication.accountRevision, sourceRevision: state.revision, supersedes: publication.supersedes, amendmentId: publication.amendmentId, requiredAudiences: [...publication.requiredAudiences], deliveredAudiences: [...new Set(delivered)], acknowledgedAudiences: [...new Set(acknowledged)], outstandingAudiences: publication.requiredAudiences.filter((item) => !delivered.includes(item) || (publication.amendmentId && !acknowledged.includes(item))), closureId: state.closures.find((item) => item.replacementReference === publication.reference)?.id ?? null, preparedBy: command.preparedBy, preparedOn: command.preparedOn, immutable: true })
+  next.revision += 1
+  return next
+}
 interface RequestAmendment { id: string; expectedRevision: number; role: ReportingControlRole; periodId: string; proposedReference: string; affectedAudiences: string[]; reason: string; reviewOn: string; publicationOn: string; asOf: string }
 
 export function requestStatementAmendment(state: ReportingCalendarState, command: RequestAmendment) {
@@ -150,7 +167,7 @@ export class BrowserReportingPersistence implements ReportingPersistence {
     ]
     const deliveryAttempts = saved.deliveryAttempts ?? []
     const acknowledgements = saved.acknowledgements ?? deliveryAttempts.filter((attempt) => attempt.status === 'delivered' && attempt.acknowledgement).map((attempt) => ({ id: `${attempt.id}:ack`, publicationReference: attempt.publicationReference, audience: attempt.audience, deliveryAttemptId: attempt.id, evidence: attempt.acknowledgement ?? '', acknowledgedOn: attempt.attemptedOn, immutable: true as const }))
-    return { ...(saved as ReportingCalendarState), periods, amendments, deliveryAttempts, publications, acknowledgements, closures: saved.closures ?? [] }
+    return { ...(saved as ReportingCalendarState), periods, amendments, deliveryAttempts, publications, acknowledgements, closures: saved.closures ?? [], distributionPackages: saved.distributionPackages ?? [] }
   }
   save(state: ReportingCalendarState) { this.storage.setItem(BrowserReportingPersistence.key, JSON.stringify(state)) }
 }
@@ -158,5 +175,5 @@ export class ReportingCalendarRepository {
   private readonly persistence: ReportingPersistence
   constructor(persistence: ReportingPersistence) { this.persistence = persistence }
   read(): ReportingCalendarState { return this.persistence.load() ?? structuredClone(initialReportingCalendarState) }
-  dispatch(command: RequestAmendment | RecordAudienceDelivery | CloseStatementAmendment) { const current = this.read(); const next = 'approvalReference' in command ? closeStatementAmendment(current, command) : 'audience' in command ? recordAudienceDelivery(current, command) : requestStatementAmendment(current, command); if (next !== current) this.persistence.save(next); return next }
+  dispatch(command: RequestAmendment | RecordAudienceDelivery | CloseStatementAmendment | PrepareDistributionPackage) { const current = this.read(); const next = 'preparedOn' in command ? prepareReportingDistributionPackage(current, command) : 'approvalReference' in command ? closeStatementAmendment(current, command) : 'audience' in command ? recordAudienceDelivery(current, command) : requestStatementAmendment(current, command); if (next !== current) this.persistence.save(next); return next }
 }
