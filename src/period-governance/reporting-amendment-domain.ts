@@ -18,9 +18,46 @@ export interface AudienceDeliveryAttempt { id: string; amendmentId: string; publ
 export interface StatementPublication { id: string; periodId: string; accountRevision: number; reference: string; status: 'current' | 'planned' | 'superseded'; supersedes: string | null; requiredAudiences: string[]; createdOn: string; amendmentId: string | null; immutable: true }
 export interface AudienceAcknowledgement { id: string; publicationReference: string; audience: string; deliveryAttemptId: string; evidence: string; acknowledgedOn: string; immutable: true }
 export interface ReportingDistributionPackage { id: string; publicationReference: string; periodId: string; accountRevision: number; sourceRevision: number; supersedes: string | null; amendmentId: string | null; requiredAudiences: string[]; deliveredAudiences: string[]; acknowledgedAudiences: string[]; outstandingAudiences: string[]; closureId: string | null; preparedBy: string; preparedOn: string; immutable: true }
-export interface ReportingCalendarState { revision: number; periods: ReportingPeriod[]; publications: StatementPublication[]; amendments: ReportingAmendment[]; deliveryAttempts: AudienceDeliveryAttempt[]; acknowledgements: AudienceAcknowledgement[]; closures: AmendmentClosure[]; distributionPackages: ReportingDistributionPackage[] }
+export interface DistributionDeliveryAttempt { id: string; packageId: string; publicationReference: string; audience: string; channel: 'manual handoff'; outcome: 'failed' | 'received'; evidenceReference: string; failureReason: string | null; retryOf: string | null; attemptedBy: string; attemptedOn: string; immutable: true }
+export interface DistributionReceipt { id: string; attemptId: string; packageId: string; publicationReference: string; audience: string; reference: string; acknowledgedBy: string; acknowledgedOn: string; immutable: true }
+export interface ReportingCalendarState { revision: number; periods: ReportingPeriod[]; publications: StatementPublication[]; amendments: ReportingAmendment[]; deliveryAttempts: AudienceDeliveryAttempt[]; acknowledgements: AudienceAcknowledgement[]; closures: AmendmentClosure[]; distributionPackages: ReportingDistributionPackage[]; distributionAttempts: DistributionDeliveryAttempt[]; distributionReceipts: DistributionReceipt[] }
 const seededPublications: StatementPublication[] = seededReportingCalendar.flatMap((period) => period.currentReference ? [{ id: `publication:${period.currentReference}`, periodId: period.periodId, accountRevision: period.accountRevision, reference: period.currentReference, status: 'current' as const, supersedes: period.supersedes ?? null, requiredAudiences: [...period.requiredAudiences], createdOn: period.periodId, amendmentId: null, immutable: true as const }] : [])
-export const initialReportingCalendarState: ReportingCalendarState = { revision: 0, periods: structuredClone(seededReportingCalendar), publications: seededPublications, amendments: [], deliveryAttempts: [], acknowledgements: [], closures: [], distributionPackages: [] }
+export const initialReportingCalendarState: ReportingCalendarState = { revision: 0, periods: structuredClone(seededReportingCalendar), publications: seededPublications, amendments: [], deliveryAttempts: [], acknowledgements: [], closures: [], distributionPackages: [], distributionAttempts: [], distributionReceipts: [] }
+
+export function distributionAudienceStatus(state: ReportingCalendarState, packageId: string, audience: string) { const distribution = state.distributionPackages.find((item) => item.id === packageId); const current = state.publications.find((item) => item.reference === distribution?.publicationReference)?.status === 'current'; const attempts = state.distributionAttempts.filter((item) => item.packageId === packageId && item.audience === audience); const received = attempts.find((item) => item.outcome === 'received'); const receipt = state.distributionReceipts.find((item) => item.attemptId === received?.id); return { status: !current ? 'superseded' : receipt ? 'acknowledged' : received ? 'acknowledgement pending' : attempts.at(-1)?.outcome === 'failed' ? 'delivery failed' : distribution?.deliveredAudiences.includes(audience) ? 'previous delivery recorded' : 'not attempted', attempts, receipt } }
+export function recordDistributionAttempt(state: ReportingCalendarState, command: { id: string; expectedRevision: number; role: ReportingControlRole; packageId: string; audience: string; outcome: 'failed' | 'received'; evidenceReference: string; failureReason: string | null; retryOf: string | null; attemptedBy: string; attemptedOn: string }) {
+  if (state.distributionAttempts.some((item) => item.id === command.id)) return state
+  if (state.revision !== command.expectedRevision) throw new Error('Reporting calendar changed. Refresh before recording handoff.')
+  if (command.role !== 'Finance Controller') throw new Error('Only the finance controller can record package handoff.')
+  const distribution = state.distributionPackages.find((item) => item.id === command.packageId)
+  if (!distribution) throw new Error('The distribution package was not found.')
+  if (!distribution.requiredAudiences.includes(command.audience)) throw new Error('The audience is not part of this distribution package.')
+  if (state.publications.find((item) => item.reference === distribution.publicationReference)?.status !== 'current') throw new Error('A superseded publication cannot be handed off.')
+  if (distribution.deliveredAudiences.includes(command.audience)) throw new Error('This audience already has historical delivery evidence for this publication.')
+  const prior = state.distributionAttempts.filter((item) => item.packageId === distribution.id && item.audience === command.audience)
+  if (prior.some((item) => item.outcome === 'received')) throw new Error('This audience already has receipt evidence.')
+  if (prior.length > 0 && (prior.at(-1)?.outcome !== 'failed' || command.retryOf !== prior.at(-1)?.id)) throw new Error('Retry must reference the latest failed handoff attempt.')
+  if (prior.length === 0 && command.retryOf) throw new Error('First handoff cannot reference a retry.')
+  if (!command.attemptedBy.trim() || !command.evidenceReference.trim() || (command.outcome === 'failed' && !command.failureReason?.trim())) throw new Error('Manual handoff outcome and evidence are required.')
+  const next = structuredClone(state)
+  next.distributionAttempts.push({ id: command.id, packageId: distribution.id, publicationReference: distribution.publicationReference, audience: command.audience, channel: 'manual handoff', outcome: command.outcome, evidenceReference: command.evidenceReference.trim(), failureReason: command.failureReason?.trim() ?? null, retryOf: command.retryOf, attemptedBy: command.attemptedBy.trim(), attemptedOn: command.attemptedOn, immutable: true })
+  next.revision += 1
+  return next
+}
+export function acknowledgeDistributionReceipt(state: ReportingCalendarState, command: { id: string; expectedRevision: number; role: ReportingControlRole; attemptId: string; reference: string; acknowledgedBy: string; acknowledgedOn: string }) {
+  if (state.distributionReceipts.some((item) => item.id === command.id)) return state
+  if (state.revision !== command.expectedRevision) throw new Error('Reporting calendar changed. Refresh before acknowledgement.')
+  if (command.role !== 'Finance Controller') throw new Error('Only the finance controller can record receipt evidence.')
+  const attempt = state.distributionAttempts.find((item) => item.id === command.attemptId)
+  if (!attempt) throw new Error('A received handoff attempt is required.')
+  if (attempt.outcome !== 'received' || state.distributionReceipts.some((item) => item.attemptId === attempt.id)) throw new Error('A received, unacknowledged handoff attempt is required.')
+  if (state.publications.find((item) => item.reference === attempt.publicationReference)?.status !== 'current') throw new Error('Superseded publication receipts cannot be acknowledged as current.')
+  if (!command.reference.trim() || !command.acknowledgedBy.trim() || command.acknowledgedOn < attempt.attemptedOn) throw new Error('Recipient, receipt reference, and valid business date are required.')
+  const next = structuredClone(state)
+  next.distributionReceipts.push({ id: command.id, attemptId: attempt.id, packageId: attempt.packageId, publicationReference: attempt.publicationReference, audience: attempt.audience, reference: command.reference.trim(), acknowledgedBy: command.acknowledgedBy.trim(), acknowledgedOn: command.acknowledgedOn, immutable: true })
+  next.revision += 1
+  return next
+}
 
 interface PrepareDistributionPackage { id: string; expectedRevision: number; role: ReportingControlRole; publicationReference: string; preparedBy: string; preparedOn: string }
 export function prepareReportingDistributionPackage(state: ReportingCalendarState, command: PrepareDistributionPackage) {
@@ -167,7 +204,7 @@ export class BrowserReportingPersistence implements ReportingPersistence {
     ]
     const deliveryAttempts = saved.deliveryAttempts ?? []
     const acknowledgements = saved.acknowledgements ?? deliveryAttempts.filter((attempt) => attempt.status === 'delivered' && attempt.acknowledgement).map((attempt) => ({ id: `${attempt.id}:ack`, publicationReference: attempt.publicationReference, audience: attempt.audience, deliveryAttemptId: attempt.id, evidence: attempt.acknowledgement ?? '', acknowledgedOn: attempt.attemptedOn, immutable: true as const }))
-    return { ...(saved as ReportingCalendarState), periods, amendments, deliveryAttempts, publications, acknowledgements, closures: saved.closures ?? [], distributionPackages: saved.distributionPackages ?? [] }
+    return { ...(saved as ReportingCalendarState), periods, amendments, deliveryAttempts, publications, acknowledgements, closures: saved.closures ?? [], distributionPackages: saved.distributionPackages ?? [], distributionAttempts: saved.distributionAttempts ?? [], distributionReceipts: saved.distributionReceipts ?? [] }
   }
   save(state: ReportingCalendarState) { this.storage.setItem(BrowserReportingPersistence.key, JSON.stringify(state)) }
 }
@@ -175,5 +212,5 @@ export class ReportingCalendarRepository {
   private readonly persistence: ReportingPersistence
   constructor(persistence: ReportingPersistence) { this.persistence = persistence }
   read(): ReportingCalendarState { return this.persistence.load() ?? structuredClone(initialReportingCalendarState) }
-  dispatch(command: RequestAmendment | RecordAudienceDelivery | CloseStatementAmendment | PrepareDistributionPackage) { const current = this.read(); const next = 'preparedOn' in command ? prepareReportingDistributionPackage(current, command) : 'approvalReference' in command ? closeStatementAmendment(current, command) : 'audience' in command ? recordAudienceDelivery(current, command) : requestStatementAmendment(current, command); if (next !== current) this.persistence.save(next); return next }
+  dispatch(command: RequestAmendment | RecordAudienceDelivery | CloseStatementAmendment | PrepareDistributionPackage | Parameters<typeof recordDistributionAttempt>[1] | Parameters<typeof acknowledgeDistributionReceipt>[1]) { const current = this.read(); const next = 'attemptId' in command ? acknowledgeDistributionReceipt(current, command) : 'packageId' in command ? recordDistributionAttempt(current, command) : 'preparedOn' in command ? prepareReportingDistributionPackage(current, command) : 'approvalReference' in command ? closeStatementAmendment(current, command) : 'audience' in command ? recordAudienceDelivery(current, command) : requestStatementAmendment(current, command); if (next !== current) this.persistence.save(next); return next }
 }
