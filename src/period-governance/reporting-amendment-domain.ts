@@ -86,7 +86,11 @@ export function closeStatementAmendment(state: ReportingCalendarState, command: 
 }
 
 export function getPublicationHistory(state: ReportingCalendarState, periodId: string) { return state.publications.filter((item) => item.periodId === periodId).map((publication) => ({ publication, deliveries: state.deliveryAttempts.filter((item) => item.publicationReference === publication.reference), acknowledgements: state.acknowledgements.filter((item) => item.publicationReference === publication.reference) })) }
-export function getOutstandingAudienceDelivery(state: ReportingCalendarState, publicationReference: string) { const publication = state.publications.find((item) => item.reference === publicationReference); if (!publication) return []; return publication.requiredAudiences.filter((audience) => !state.acknowledgements.some((item) => item.publicationReference === publicationReference && item.audience === audience)) }
+export function getOutstandingAudienceDelivery(state: ReportingCalendarState, publicationReference: string) { const publication = state.publications.find((item) => item.reference === publicationReference); if (!publication) return []; const period = state.periods.find((item) => item.periodId === publication.periodId); const existingDelivery = publication.status === 'current' && publication.amendmentId === null ? period?.deliveredAudiences ?? [] : []; return publication.requiredAudiences.filter((audience) => !existingDelivery.includes(audience) && !state.acknowledgements.some((item) => item.publicationReference === publicationReference && item.audience === audience)) }
+export function getReportingPublicationView(state: ReportingCalendarState, periodId: string) {
+  const history = getPublicationHistory(state, periodId)
+  return { periodId, current: history.find((item) => item.publication.status === 'current') ?? null, superseded: history.filter((item) => item.publication.status === 'superseded'), unresolvedAmendments: state.amendments.filter((item) => item.periodId === periodId && item.status !== 'closed'), outstandingAudienceDelivery: history.flatMap((item) => getOutstandingAudienceDelivery(state, item.publication.reference).map((audience) => ({ publicationReference: item.publication.reference, audience }))), history }
+}
 
 export function publicationLineage(state: ReportingCalendarState, periodId: string) {
   const period = state.periods.find((item) => item.periodId === periodId)
