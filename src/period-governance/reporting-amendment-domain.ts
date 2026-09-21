@@ -14,8 +14,9 @@ export interface ReportingAmendment {
   immutablePublicationSnapshot: true
 }
 export interface AmendmentClosure { id: string; amendmentId: string; periodId: string; originalReference: string; replacementReference: string; accountRevision: number; approvalReference: string; deliveryEvidence: Record<string, string>; acknowledgementEvidence: Record<string, string>; closedBy: string; closedOn: string; immutable: true }
-export interface ReportingCalendarState { revision: number; periods: ReportingPeriod[]; amendments: ReportingAmendment[]; closures: AmendmentClosure[] }
-export const initialReportingCalendarState: ReportingCalendarState = { revision: 0, periods: structuredClone(seededReportingCalendar), amendments: [], closures: [] }
+export interface AudienceDeliveryAttempt { id: string; amendmentId: string; publicationReference: string; audience: string; attemptNumber: number; status: 'failed' | 'delivered'; deliveryEvidence: string | null; acknowledgement: string | null; failureReason: string | null; attemptedOn: string; retryOf: string | null; immutable: true }
+export interface ReportingCalendarState { revision: number; periods: ReportingPeriod[]; amendments: ReportingAmendment[]; deliveryAttempts: AudienceDeliveryAttempt[]; closures: AmendmentClosure[] }
+export const initialReportingCalendarState: ReportingCalendarState = { revision: 0, periods: structuredClone(seededReportingCalendar), amendments: [], deliveryAttempts: [], closures: [] }
 interface RequestAmendment { id: string; expectedRevision: number; role: ReportingControlRole; periodId: string; proposedReference: string; affectedAudiences: string[]; reason: string; reviewOn: string; publicationOn: string; asOf: string }
 
 export function requestStatementAmendment(state: ReportingCalendarState, command: RequestAmendment) {
@@ -33,6 +34,23 @@ export function requestStatementAmendment(state: ReportingCalendarState, command
   return next
 }
 
+interface RecordAudienceDelivery { id: string; expectedRevision: number; role: ReportingControlRole; amendmentId: string; publicationReference: string; audience: string; status: 'failed' | 'delivered'; deliveryEvidence: string | null; acknowledgement: string | null; failureReason: string | null; attemptedOn: string; retryOf: string | null }
+export function recordAudienceDelivery(state: ReportingCalendarState, command: RecordAudienceDelivery) {
+  if (state.deliveryAttempts.some((item) => item.id === command.id)) return state
+  if (state.revision !== command.expectedRevision) throw new Error('Reporting calendar changed. Refresh before audience delivery.')
+  if (command.role !== 'Finance Controller') throw new Error('Only the finance controller can deliver a replacement statement.')
+  const amendment = state.amendments.find((item) => item.id === command.amendmentId)
+  if (amendment?.status !== 'review-scheduled' || command.publicationReference !== amendment.proposedReference || !amendment.affectedAudiences.includes(command.audience)) throw new Error('Delivery must target an affected audience for the scheduled replacement publication.')
+  if (state.deliveryAttempts.some((item) => item.amendmentId === command.amendmentId && item.audience === command.audience && item.status === 'delivered')) throw new Error('The audience already received this replacement publication.')
+  if (command.retryOf) { const previous = state.deliveryAttempts.find((item) => item.id === command.retryOf); if (previous?.status !== 'failed' || previous.amendmentId !== command.amendmentId || previous.audience !== command.audience) throw new Error('Delivery retry must reference a failed attempt for the same audience.') }
+  if (command.status === 'failed' ? !command.failureReason : !command.deliveryEvidence || !command.acknowledgement) throw new Error('Delivery outcome evidence is incomplete.')
+  const attemptNumber = state.deliveryAttempts.filter((item) => item.amendmentId === command.amendmentId && item.audience === command.audience).length + 1
+  const next = structuredClone(state)
+  next.deliveryAttempts.push({ ...command, attemptNumber, immutable: true })
+  next.revision += 1
+  return next
+}
+
 interface CloseStatementAmendment { id: string; expectedRevision: number; role: ReportingControlRole; amendmentId: string; approvalReference: string; deliveryEvidence: Record<string, string>; acknowledgementEvidence: Record<string, string>; closedBy: string; closedOn: string }
 export function closeStatementAmendment(state: ReportingCalendarState, command: CloseStatementAmendment) {
   if (state.closures.some((item) => item.id === command.id)) return state
@@ -43,6 +61,8 @@ export function closeStatementAmendment(state: ReportingCalendarState, command: 
   if (!amendment || !period || amendment.status !== 'review-scheduled') throw new Error('A scheduled amendment is required.')
   const missing = amendment.affectedAudiences.filter((audience) => !command.deliveryEvidence[audience] || !command.acknowledgementEvidence[audience])
   if (!command.approvalReference || missing.length > 0) throw new Error(`Delivery and supersession acknowledgement are required for: ${missing.join(', ')}`)
+  const unconfirmed = amendment.affectedAudiences.filter((audience) => !state.deliveryAttempts.some((item) => item.amendmentId === amendment.id && item.audience === audience && item.status === 'delivered' && item.deliveryEvidence === command.deliveryEvidence[audience] && item.acknowledgement === command.acknowledgementEvidence[audience]))
+  if (unconfirmed.length > 0) throw new Error(`Durable delivery attempts are required for: ${unconfirmed.join(', ')}`)
   const next = structuredClone(state)
   const nextAmendment = next.amendments.find((item) => item.id === amendment.id)
   const nextPeriod = next.periods.find((item) => item.periodId === period.periodId)
@@ -75,5 +95,5 @@ export class ReportingCalendarRepository {
   private readonly storage: Pick<Storage, 'getItem' | 'setItem'>
   constructor(storage: Pick<Storage, 'getItem' | 'setItem'>) { this.storage = storage }
   read(): ReportingCalendarState { const raw = this.storage.getItem(ReportingCalendarRepository.key); return raw ? JSON.parse(raw) as ReportingCalendarState : structuredClone(initialReportingCalendarState) }
-  dispatch(command: RequestAmendment | CloseStatementAmendment) { const current = this.read(); const next = 'amendmentId' in command ? closeStatementAmendment(current, command) : requestStatementAmendment(current, command); if (next !== current) this.storage.setItem(ReportingCalendarRepository.key, JSON.stringify(next)); return next }
+  dispatch(command: RequestAmendment | RecordAudienceDelivery | CloseStatementAmendment) { const current = this.read(); const next = 'approvalReference' in command ? closeStatementAmendment(current, command) : 'audience' in command ? recordAudienceDelivery(current, command) : requestStatementAmendment(current, command); if (next !== current) this.storage.setItem(ReportingCalendarRepository.key, JSON.stringify(next)); return next }
 }
