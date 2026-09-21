@@ -106,6 +106,22 @@ export function publicationLineage(state: ReportingCalendarState, periodId: stri
   }
 }
 
+export interface PublicationLineageFilter { periodId?: string; status?: StatementPublication['status']; audienceState?: 'complete' | 'outstanding'; amendmentState?: ReportingAmendment['status']; query?: string }
+export function browsePublicationLineage(state: ReportingCalendarState, filter: PublicationLineageFilter = {}) {
+  const needle = filter.query?.trim().toLocaleLowerCase()
+  return state.publications.filter((publication) => {
+    const amendment = publication.amendmentId ? state.amendments.find((item) => item.id === publication.amendmentId) : null
+    const outstanding = getOutstandingAudienceDelivery(state, publication.reference)
+    if (filter.periodId && publication.periodId !== filter.periodId) return false
+    if (filter.status && publication.status !== filter.status) return false
+    if (filter.audienceState === 'complete' && outstanding.length > 0) return false
+    if (filter.audienceState === 'outstanding' && outstanding.length === 0) return false
+    if (filter.amendmentState && amendment?.status !== filter.amendmentState) return false
+    if (needle && ![publication.reference, publication.periodId, publication.supersedes ?? '', ...publication.requiredAudiences].some((value) => value.toLocaleLowerCase().includes(needle))) return false
+    return true
+  }).map((publication) => ({ publication, amendment: publication.amendmentId ? state.amendments.find((item) => item.id === publication.amendmentId) ?? null : null, outstandingAudiences: getOutstandingAudienceDelivery(state, publication.reference), deliveryAttempts: state.deliveryAttempts.filter((item) => item.publicationReference === publication.reference), acknowledgements: state.acknowledgements.filter((item) => item.publicationReference === publication.reference), supersededBy: state.publications.find((item) => item.supersedes === publication.reference)?.reference ?? null }))
+}
+
 export interface ReportingPersistence { load(): ReportingCalendarState | null; save(state: ReportingCalendarState): void }
 export class BrowserReportingPersistence implements ReportingPersistence {
   static key = 'ledgerspring:reporting-amendments:v2'
