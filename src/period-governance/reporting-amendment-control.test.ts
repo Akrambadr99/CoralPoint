@@ -1,5 +1,26 @@
 import { describe, expect, it } from 'vitest'
-import { acknowledgeDistributionReceipt, browsePublicationLineage, BrowserReportingPersistence, closeStatementAmendment, compareStatementPublications, distributionAudienceStatus, getOutstandingAudienceDelivery, getPublicationHistory, getReportingPublicationView, initialReportingCalendarState, prepareReportingDistributionPackage, publicationLineage, reassignDistributionRecipient, recordAudienceDelivery, recordDistributionAttempt, requestStatementAmendment } from './reporting-amendment-domain'
+import { acknowledgeDistributionReceipt, browsePublicationLineage, BrowserReportingPersistence, closeStatementAmendment, compareStatementPublications, distributionAudienceStatus, distributionCompletion, getOutstandingAudienceDelivery, getPublicationHistory, getReportingPublicationView, initialReportingCalendarState, prepareReportingDistributionPackage, publicationLineage, reassignDistributionRecipient, recordAudienceDelivery, recordDistributionAttempt, recordPolicyManualReceipt, requestStatementAmendment } from './reporting-amendment-domain'
+
+it('permits independently approved committee receipt only after failed current-publication handoff', () => {
+  const amendment = requestStatementAmendment(initialReportingCalendarState, { id: 'amend-1', expectedRevision: 0, role: 'Finance Controller', periodId: '2026-07', proposedReference: 'FS-2026-07-R02', affectedAudiences: ['Regulator'], reason: 'Regulatory classification requires corrected statement disclosure.', reviewOn: '2026-10-22', publicationOn: '2026-10-24', asOf: '2026-10-20' })
+  const delivered = recordAudienceDelivery(amendment, { id: 'regulator-delivery', expectedRevision: amendment.revision, role: 'Finance Controller', amendmentId: 'amend-1', publicationReference: 'FS-2026-07-R02', audience: 'Regulator', status: 'delivered', deliveryEvidence: 'DEL-REG', acknowledgement: 'ACK-REG', failureReason: null, attemptedOn: '2026-10-24T10:00:00Z', retryOf: null })
+  const closed = closeStatementAmendment(delivered, { id: 'close-1', expectedRevision: delivered.revision, role: 'Finance Controller', amendmentId: 'amend-1', approvalReference: 'APP-1', deliveryEvidence: { Regulator: 'DEL-REG' }, acknowledgementEvidence: { Regulator: 'ACK-REG' }, closedBy: 'controller', closedOn: '2026-10-25' })
+  const packaged = prepareReportingDistributionPackage(closed, { id: 'distribution-1', expectedRevision: closed.revision, role: 'Finance Controller', publicationReference: 'FS-2026-07-R02', preparedBy: 'controller', preparedOn: '2026-10-26' })
+  const failed = recordDistributionAttempt(packaged, { id: 'failed-committee', expectedRevision: packaged.revision, role: 'Finance Controller', packageId: 'distribution-1', audience: 'Audit Committee', outcome: 'failed', evidenceReference: 'HANDOFF-COMMITTEE', failureReason: 'Closed session accepted no ordinary receipt.', retryOf: null, attemptedBy: 'controller', attemptedOn: '2026-10-26' })
+  const receipt = { id: 'manual-1', expectedRevision: failed.revision, role: 'Finance Controller' as const, packageId: 'distribution-1', audience: 'Audit Committee', failedAttemptId: 'failed-committee', evidenceType: 'signed committee minutes' as const, evidenceReference: 'SIGNED-MINUTES-101', receivingAuthority: 'Committee secretary', policyBasis: 'committee closed-session receipt' as const, recordedBy: 'reporting analyst', approvedBy: 'controller', recordedOn: '2026-10-27' }
+  expect(() => recordPolicyManualReceipt(failed, { ...receipt, audience: 'Regulator' })).toThrow('policy')
+  expect(() => recordPolicyManualReceipt(failed, { ...receipt, approvedBy: 'reporting analyst' })).toThrow('Independent')
+  expect(() => recordPolicyManualReceipt(failed, { ...receipt, expectedRevision: 0 })).toThrow('Refresh')
+  expect(distributionCompletion(failed, 'distribution-1')).toMatchObject({ complete: false, normal: 1, governed: 0, outstanding: 1 })
+  const governed = recordPolicyManualReceipt(failed, receipt)
+  expect(governed.distributionAttempts).toEqual(failed.distributionAttempts)
+  expect(governed.manualReceipts[0]).toMatchObject({ publicationReference: 'FS-2026-07-R02', accountRevision: 11, failedAttemptId: 'failed-committee', immutable: true })
+  expect(distributionCompletion(governed, 'distribution-1')).toMatchObject({ complete: true, normal: 1, governed: 1, outstanding: 0 })
+  expect(recordPolicyManualReceipt(governed, receipt)).toBe(governed)
+  expect(() => recordDistributionAttempt(governed, { id: 'late', expectedRevision: governed.revision, role: 'Finance Controller', packageId: 'distribution-1', audience: 'Audit Committee', outcome: 'received', evidenceReference: 'LATE', failureReason: null, retryOf: 'failed-committee', attemptedBy: 'controller', attemptedOn: '2026-10-28' })).toThrow('governed manual receipt')
+  const legacy = { ...failed, manualReceipts: undefined }
+  expect(new BrowserReportingPersistence({ getItem: () => JSON.stringify(legacy), setItem: () => undefined }).load()?.manualReceipts).toEqual([])
+})
 
 it('reassigns a failed required audience without declaring its distribution complete', () => {
   const packaged = prepareReportingDistributionPackage(initialReportingCalendarState, { id: 'exception-pack', expectedRevision: 0, role: 'Finance Controller', publicationReference: 'FS-2026-07-R01', preparedBy: 'controller', preparedOn: '2026-10-26' })
