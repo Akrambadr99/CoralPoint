@@ -28,13 +28,21 @@ it('permits independently approved committee receipt only after failed current-p
   expect(() => recordDistributionAttempt(accepted, { id: 'late', expectedRevision: accepted.revision, role: 'Finance Controller', packageId: 'distribution-1', audience: 'Audit Committee', outcome: 'received', evidenceReference: 'LATE', failureReason: null, retryOf: 'failed-committee', attemptedBy: 'controller', attemptedOn: '2026-10-28' })).toThrow('governed manual receipt')
   const rejected = reviewPolicyManualReceipt(governed, { ...audit, decision: 'rejected', reason: 'Minutes lack receiving signature.' })
   expect(distributionCompletion(rejected, 'distribution-1')?.complete).toBe(false)
+  expect(rejected.manualReceiptFollowUps[0]).toMatchObject({ rejectedReceiptId: 'manual-1', packageId: 'distribution-1', publicationReference: 'FS-2026-07-R02', audience: 'Audit Committee', owner: 'reporting analyst', dueOn: '2026-10-31', missingEvidence: 'Minutes lack receiving signature.' })
+  expect(distributionAudienceStatus(rejected, 'distribution-1', 'Audit Committee').followUpStatus).toBe('awaiting corrective evidence')
+  expect(() => recordPolicyManualReceipt(rejected, { ...receipt, id: 'repeat-evidence', expectedRevision: rejected.revision, recordedOn: '2026-10-29' })).toThrow('distinct corrective')
+  expect(() => recordPolicyManualReceipt(rejected, { ...receipt, id: 'wrong-owner', expectedRevision: rejected.revision, evidenceReference: 'SIGNED-MINUTES-102', recordedBy: 'another analyst', recordedOn: '2026-10-29' })).toThrow('assigned follow-up owner')
   const replacement = recordPolicyManualReceipt(rejected, { ...receipt, id: 'manual-2', expectedRevision: rejected.revision, evidenceReference: 'SIGNED-MINUTES-102', recordedOn: '2026-10-28' })
   expect(replacement.manualReceipts).toHaveLength(2)
   expect(replacement.manualReceiptReviews).toEqual(rejected.manualReceiptReviews)
+  expect(replacement.manualReceipts[1]).toMatchObject({ followUpId: 'audit-1:follow-up', replacesManualReceiptId: 'manual-1' })
+  expect(replacement.manualReceiptFollowUps).toEqual(rejected.manualReceiptFollowUps)
+  expect(distributionAudienceStatus(replacement, 'distribution-1', 'Audit Committee').followUpStatus).toBe('replacement awaiting audit')
   expect(distributionAudienceStatus(replacement, 'distribution-1', 'Audit Committee').status).toBe('manual receipt audit pending')
   const legacy = { ...failed, manualReceipts: undefined }
   expect(new BrowserReportingPersistence({ getItem: () => JSON.stringify(legacy), setItem: () => undefined }).load()?.manualReceipts).toEqual([])
   expect(new BrowserReportingPersistence({ getItem: () => JSON.stringify(governed), setItem: () => undefined }).load()?.manualReceiptReviews).toEqual([])
+  expect(new BrowserReportingPersistence({ getItem: () => JSON.stringify({ ...rejected, manualReceiptFollowUps: undefined }), setItem: () => undefined }).load()?.manualReceiptFollowUps[0]?.rejectedReceiptId).toBe('manual-1')
 })
 
 it('reassigns a failed required audience without declaring its distribution complete', () => {
