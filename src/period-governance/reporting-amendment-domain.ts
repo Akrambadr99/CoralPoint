@@ -25,9 +25,9 @@ export interface ManualReceiptFollowUp { id: string; rejectedReceiptId: string; 
 export interface ManualReceiptAssignment { id: string; followUpId: string; previousOwner: string; owner: string; dueOn: string; reason: string; assignedBy: string; assignedOn: string; immutable: true }
 export interface PolicyManualReceipt { id: string; packageId: string; publicationReference: string; accountRevision: number; audience: string; failedAttemptId: string; evidenceType: 'signed committee minutes'; evidenceReference: string; receivingAuthority: string; policyBasis: 'committee closed-session receipt'; recordedBy: string; approvedBy: string; recordedOn: string; followUpId?: string; replacesManualReceiptId?: string; immutable: true }
 export interface ManualReceiptAuditReview { id: string; manualReceiptId: string; packageId: string; publicationReference: string; decision: 'accepted' | 'rejected'; evidenceReference: string; reason: string; reviewedBy: string; reviewedOn: string; immutable: true }
-export interface ReportingCalendarState { revision: number; periods: ReportingPeriod[]; publications: StatementPublication[]; amendments: ReportingAmendment[]; deliveryAttempts: AudienceDeliveryAttempt[]; acknowledgements: AudienceAcknowledgement[]; closures: AmendmentClosure[]; distributionPackages: ReportingDistributionPackage[]; distributionAttempts: DistributionDeliveryAttempt[]; distributionReceipts: DistributionReceipt[]; recipientExceptions: DistributionRecipientException[]; manualReceipts: PolicyManualReceipt[]; manualReceiptReviews: ManualReceiptAuditReview[]; manualReceiptFollowUps: ManualReceiptFollowUp[]; manualReceiptAssignments: ManualReceiptAssignment[] }
+export interface ReportingCalendarState { revision: number; periods: ReportingPeriod[]; publications: StatementPublication[]; amendments: ReportingAmendment[]; deliveryAttempts: AudienceDeliveryAttempt[]; acknowledgements: AudienceAcknowledgement[]; closures: AmendmentClosure[]; distributionPackages: ReportingDistributionPackage[]; distributionAttempts: DistributionDeliveryAttempt[]; distributionReceipts: DistributionReceipt[]; recipientExceptions: DistributionRecipientException[]; manualReceipts: PolicyManualReceipt[]; manualReceiptReviews: ManualReceiptAuditReview[]; manualReceiptFollowUps: ManualReceiptFollowUp[]; manualReceiptAssignments: ManualReceiptAssignment[]; archiveImports: { id: string; archiveId: string; periodId: string; sourceRevision: number; importedBy: string; importedOn: string; immutable: true }[] }
 const seededPublications: StatementPublication[] = seededReportingCalendar.flatMap((period) => period.currentReference ? [{ id: `publication:${period.currentReference}`, periodId: period.periodId, accountRevision: period.accountRevision, reference: period.currentReference, status: 'current' as const, supersedes: period.supersedes ?? null, requiredAudiences: [...period.requiredAudiences], createdOn: period.periodId, amendmentId: null, immutable: true as const }] : [])
-export const initialReportingCalendarState: ReportingCalendarState = { revision: 0, periods: structuredClone(seededReportingCalendar), publications: seededPublications, amendments: [], deliveryAttempts: [], acknowledgements: [], closures: [], distributionPackages: [], distributionAttempts: [], distributionReceipts: [], recipientExceptions: [], manualReceipts: [], manualReceiptReviews: [], manualReceiptFollowUps: [], manualReceiptAssignments: [] }
+export const initialReportingCalendarState: ReportingCalendarState = { revision: 0, periods: structuredClone(seededReportingCalendar), publications: seededPublications, amendments: [], deliveryAttempts: [], acknowledgements: [], closures: [], distributionPackages: [], distributionAttempts: [], distributionReceipts: [], recipientExceptions: [], manualReceipts: [], manualReceiptReviews: [], manualReceiptFollowUps: [], manualReceiptAssignments: [], archiveImports: [] }
 
 export function currentManualFollowUpOwner(state: ReportingCalendarState, followUp: ManualReceiptFollowUp) { const assignment = state.manualReceiptAssignments.filter((item) => item.followUpId === followUp.id).at(-1); return { owner: assignment?.owner ?? followUp.owner, dueOn: assignment?.dueOn ?? followUp.dueOn } }
 
@@ -285,6 +285,79 @@ export function compareStatementPublications(state: ReportingCalendarState, orig
   return { periodId: original.periodId, original: { reference: original.reference, accountRevision: original.accountRevision, status: original.status, deliveredAudiences: originalDelivered }, corrected: { reference: corrected.reference, accountRevision: corrected.accountRevision, status: corrected.status, deliveredAudiences: correctedDelivered }, amendmentReason: amendment?.reason ?? null, newlyRequiredAudiences: corrected.requiredAudiences.filter((item) => !original.requiredAudiences.includes(item)), outstandingAudienceDelivery: getOutstandingAudienceDelivery(state, corrected.reference), sameAccountRevision: original.accountRevision === corrected.accountRevision }
 }
 
+export interface ReportingStateArchive {
+  schemaVersion: 1
+  id: string
+  periodId: string
+  sourceRevision: number
+  createdOn: string
+  period: ReportingPeriod
+  records: Pick<ReportingCalendarState, 'publications' | 'amendments' | 'deliveryAttempts' | 'acknowledgements' | 'closures' | 'distributionPackages' | 'distributionAttempts' | 'distributionReceipts' | 'recipientExceptions' | 'manualReceipts' | 'manualReceiptReviews' | 'manualReceiptFollowUps' | 'manualReceiptAssignments'>
+}
+
+export function exportReportingState(state: ReportingCalendarState, command: { id: string; periodId: string; role: ReportingControlRole; createdOn: string }): ReportingStateArchive {
+  if (command.role !== 'Finance Controller') throw new Error('Only the finance controller can export governed reporting evidence.')
+  const period = state.periods.find((item) => item.periodId === command.periodId)
+  if (!period || !command.id.trim() || !/^20\d{2}-\d{2}-\d{2}$/.test(command.createdOn)) throw new Error('Reporting period, archive identity, and business date are required.')
+  const publications = state.publications.filter((item) => item.periodId === command.periodId)
+  const references = new Set(publications.map((item) => item.reference))
+  const amendments = state.amendments.filter((item) => item.periodId === command.periodId)
+  const distributionPackages = state.distributionPackages.filter((item) => references.has(item.publicationReference))
+  const packageIds = new Set(distributionPackages.map((item) => item.id))
+  const distributionAttempts = state.distributionAttempts.filter((item) => packageIds.has(item.packageId))
+  const attemptIds = new Set(distributionAttempts.map((item) => item.id))
+  const manualReceipts = state.manualReceipts.filter((item) => packageIds.has(item.packageId))
+  const manualIds = new Set(manualReceipts.map((item) => item.id))
+  const manualReceiptFollowUps = state.manualReceiptFollowUps.filter((item) => packageIds.has(item.packageId))
+  const followUpIds = new Set(manualReceiptFollowUps.map((item) => item.id))
+  return structuredClone({ schemaVersion: 1, id: command.id.trim(), periodId: command.periodId, sourceRevision: state.revision, createdOn: command.createdOn, period, records: { publications, amendments, deliveryAttempts: state.deliveryAttempts.filter((item) => references.has(item.publicationReference)), acknowledgements: state.acknowledgements.filter((item) => references.has(item.publicationReference)), closures: state.closures.filter((item) => item.periodId === command.periodId), distributionPackages, distributionAttempts, distributionReceipts: state.distributionReceipts.filter((item) => attemptIds.has(item.attemptId)), recipientExceptions: state.recipientExceptions.filter((item) => packageIds.has(item.packageId)), manualReceipts, manualReceiptReviews: state.manualReceiptReviews.filter((item) => manualIds.has(item.manualReceiptId)), manualReceiptFollowUps, manualReceiptAssignments: state.manualReceiptAssignments.filter((item) => followUpIds.has(item.followUpId)) } })
+}
+
+export function parseReportingStateArchive(raw: string): ReportingStateArchive {
+  const parsed: unknown = JSON.parse(raw)
+  if (!parsed || typeof parsed !== 'object') throw new Error('Reporting archive is invalid.')
+  const value = parsed as Record<string, unknown>
+  if (value['schemaVersion'] !== 1) throw new Error('Unsupported reporting archive schema.')
+  if (typeof value['id'] !== 'string' || typeof value['periodId'] !== 'string' || !Number.isSafeInteger(value['sourceRevision']) || !value['period'] || typeof value['period'] !== 'object' || !value['records'] || typeof value['records'] !== 'object') throw new Error('Reporting archive identity is invalid.')
+  if ((value['period'] as Record<string, unknown>)['periodId'] !== value['periodId']) throw new Error('Reporting archive period identity is invalid.')
+  const records = value['records'] as Record<string, unknown>
+  for (const key of ['publications', 'amendments', 'deliveryAttempts', 'acknowledgements', 'closures', 'distributionPackages', 'distributionAttempts', 'distributionReceipts', 'recipientExceptions', 'manualReceipts', 'manualReceiptReviews', 'manualReceiptFollowUps', 'manualReceiptAssignments']) if (!Array.isArray(records[key]) || !(records[key] as unknown[]).every((item) => item && typeof item === 'object' && typeof (item as Record<string, unknown>)['id'] === 'string')) throw new Error(`Reporting archive ${key} is invalid.`)
+  return value as unknown as ReportingStateArchive
+}
+
+export function previewReportingStateImport(state: ReportingCalendarState, archive: ReportingStateArchive, periodId: string) {
+  const reasons: string[] = []
+  const current = state.periods.find((item) => item.periodId === periodId)
+  if (archive.periodId !== periodId || current?.accountRevision !== archive.period.accountRevision || current.currentReference !== archive.period.currentReference) reasons.push('Archive period, account revision, or current publication identity does not match.')
+  if (archive.sourceRevision !== state.revision) reasons.push('Reporting period changed after this archive; newer publication state cannot be overwritten.')
+  const records = archive.records
+  const references = new Set(records.publications.map((item) => item.reference))
+  if (!references.has(archive.period.currentReference ?? '') || records.publications.some((item) => item.periodId !== periodId || (item.supersedes && !references.has(item.supersedes)))) reasons.push('Publication supersession lineage is incomplete.')
+  if (records.distributionPackages.some((item) => !references.has(item.publicationReference) || item.periodId !== periodId) || records.distributionAttempts.some((item) => !records.distributionPackages.some((pkg) => pkg.id === item.packageId)) || records.distributionReceipts.some((item) => !records.distributionAttempts.some((attempt) => attempt.id === item.attemptId && attempt.packageId === item.packageId))) reasons.push('Distribution delivery or receipt source is missing.')
+  if (records.acknowledgements.some((item) => !records.deliveryAttempts.some((attempt) => attempt.id === item.deliveryAttemptId && attempt.publicationReference === item.publicationReference)) || records.manualReceiptReviews.some((item) => !records.manualReceipts.some((receipt) => receipt.id === item.manualReceiptId)) || records.manualReceiptAssignments.some((item) => !records.manualReceiptFollowUps.some((followUp) => followUp.id === item.followUpId))) reasons.push('Acknowledgement or manual receipt follow-up lineage is incomplete.')
+  const keys = ['publications', 'amendments', 'deliveryAttempts', 'acknowledgements', 'closures', 'distributionPackages', 'distributionAttempts', 'distributionReceipts', 'recipientExceptions', 'manualReceipts', 'manualReceiptReviews', 'manualReceiptFollowUps', 'manualReceiptAssignments'] as const
+  for (const key of keys) for (const item of records[key]) {
+    const existing = state[key].find((entry) => entry.id === item.id)
+    if (existing && JSON.stringify(existing) !== JSON.stringify(item)) reasons.push(`Existing ${key} record ${item.id} conflicts with the archive.`)
+  }
+  return { ready: reasons.length === 0, reasons, archiveId: archive.id, sourceRevision: archive.sourceRevision, currentRevision: state.revision }
+}
+
+export function importReportingState(state: ReportingCalendarState, archive: ReportingStateArchive, command: { id: string; expectedRevision: number; role: ReportingControlRole; periodId: string; importedBy: string; importedOn: string }) {
+  if (command.role !== 'Finance Controller') throw new Error('Only the finance controller can import reporting evidence.')
+  if (state.archiveImports.some((item) => item.archiveId === archive.id)) return state
+  if (state.revision !== command.expectedRevision) throw new Error('Reporting state changed before archive import.')
+  const preview = previewReportingStateImport(state, archive, command.periodId)
+  if (!preview.ready || !command.id.trim() || !command.importedBy.trim()) throw new Error(preview.reasons.join(' ') || 'Archive import identity and actor are required.')
+  const next = structuredClone(state)
+  const merge = <T extends { id: string }>(current: T[], saved: T[]) => [...current, ...structuredClone(saved).filter((item) => !current.some((existing) => existing.id === item.id))]
+  const keys = ['publications', 'amendments', 'deliveryAttempts', 'acknowledgements', 'closures', 'distributionPackages', 'distributionAttempts', 'distributionReceipts', 'recipientExceptions', 'manualReceipts', 'manualReceiptReviews', 'manualReceiptFollowUps', 'manualReceiptAssignments'] as const
+  for (const key of keys) (next as unknown as Record<string, unknown>)[key] = merge(next[key] as unknown as { id: string }[], archive.records[key] as unknown as { id: string }[])
+  next.archiveImports.push({ id: command.id, archiveId: archive.id, periodId: command.periodId, sourceRevision: archive.sourceRevision, importedBy: command.importedBy.trim(), importedOn: command.importedOn, immutable: true })
+  next.revision += 1
+  return next
+}
+
 export interface ReportingPersistence { load(): ReportingCalendarState | null; save(state: ReportingCalendarState): void }
 export class BrowserReportingPersistence implements ReportingPersistence {
   static key = 'ledgerspring:reporting-amendments:v2'
@@ -302,7 +375,7 @@ export class BrowserReportingPersistence implements ReportingPersistence {
     ]
     const deliveryAttempts = saved.deliveryAttempts ?? []
     const acknowledgements = saved.acknowledgements ?? deliveryAttempts.filter((attempt) => attempt.status === 'delivered' && attempt.acknowledgement).map((attempt) => ({ id: `${attempt.id}:ack`, publicationReference: attempt.publicationReference, audience: attempt.audience, deliveryAttemptId: attempt.id, evidence: attempt.acknowledgement ?? '', acknowledgedOn: attempt.attemptedOn, immutable: true as const }))
-    return { ...(saved as ReportingCalendarState), periods, amendments, deliveryAttempts, publications, acknowledgements, closures: saved.closures ?? [], distributionPackages: saved.distributionPackages ?? [], distributionAttempts: saved.distributionAttempts ?? [], distributionReceipts: saved.distributionReceipts ?? [], recipientExceptions: saved.recipientExceptions ?? [], manualReceipts: saved.manualReceipts ?? [], manualReceiptReviews: saved.manualReceiptReviews ?? [], manualReceiptAssignments: saved.manualReceiptAssignments ?? [], manualReceiptFollowUps: saved.manualReceiptFollowUps ?? (saved.manualReceiptReviews ?? []).filter((review) => review.decision === 'rejected').flatMap((review) => { const receipt = saved.manualReceipts?.find((item) => item.id === review.manualReceiptId); return receipt ? [{ id: `${review.id}:follow-up`, rejectedReceiptId: receipt.id, rejectionReviewId: review.id, packageId: receipt.packageId, publicationReference: receipt.publicationReference, audience: receipt.audience, owner: receipt.recordedBy, dueOn: new Date(Date.parse(review.reviewedOn.slice(0, 10) + 'T00:00:00Z') + 3 * 86_400_000).toISOString().slice(0, 10), missingEvidence: review.reason, immutable: true as const }] : [] }) }
+    return { ...(saved as ReportingCalendarState), periods, amendments, deliveryAttempts, publications, acknowledgements, closures: saved.closures ?? [], distributionPackages: saved.distributionPackages ?? [], distributionAttempts: saved.distributionAttempts ?? [], distributionReceipts: saved.distributionReceipts ?? [], recipientExceptions: saved.recipientExceptions ?? [], manualReceipts: saved.manualReceipts ?? [], manualReceiptReviews: saved.manualReceiptReviews ?? [], manualReceiptAssignments: saved.manualReceiptAssignments ?? [], manualReceiptFollowUps: saved.manualReceiptFollowUps ?? (saved.manualReceiptReviews ?? []).filter((review) => review.decision === 'rejected').flatMap((review) => { const receipt = saved.manualReceipts?.find((item) => item.id === review.manualReceiptId); return receipt ? [{ id: `${review.id}:follow-up`, rejectedReceiptId: receipt.id, rejectionReviewId: review.id, packageId: receipt.packageId, publicationReference: receipt.publicationReference, audience: receipt.audience, owner: receipt.recordedBy, dueOn: new Date(Date.parse(review.reviewedOn.slice(0, 10) + 'T00:00:00Z') + 3 * 86_400_000).toISOString().slice(0, 10), missingEvidence: review.reason, immutable: true as const }] : [] }), archiveImports: saved.archiveImports ?? [] }
   }
   save(state: ReportingCalendarState) { this.storage.setItem(BrowserReportingPersistence.key, JSON.stringify(state)) }
 }
@@ -311,4 +384,5 @@ export class ReportingCalendarRepository {
   constructor(persistence: ReportingPersistence) { this.persistence = persistence }
   read(): ReportingCalendarState { return this.persistence.load() ?? structuredClone(initialReportingCalendarState) }
   dispatch(command: RequestAmendment | RecordAudienceDelivery | CloseStatementAmendment | PrepareDistributionPackage | Parameters<typeof recordDistributionAttempt>[1] | Parameters<typeof acknowledgeDistributionReceipt>[1] | Parameters<typeof reassignDistributionRecipient>[1] | Parameters<typeof recordPolicyManualReceipt>[1] | Parameters<typeof reviewPolicyManualReceipt>[1] | Parameters<typeof reassignManualReceiptFollowUp>[1]) { const current = this.read(); const next = 'followUpId' in command ? reassignManualReceiptFollowUp(current, command) : 'manualReceiptId' in command ? reviewPolicyManualReceipt(current, command) : 'policyBasis' in command ? recordPolicyManualReceipt(current, command) : 'failedAttemptId' in command ? reassignDistributionRecipient(current, command) : 'attemptId' in command ? acknowledgeDistributionReceipt(current, command) : 'packageId' in command ? recordDistributionAttempt(current, command) : 'preparedOn' in command ? prepareReportingDistributionPackage(current, command) : 'approvalReference' in command ? closeStatementAmendment(current, command) : 'audience' in command ? recordAudienceDelivery(current, command) : requestStatementAmendment(current, command); if (next !== current) this.persistence.save(next); return next }
+  importArchive(archive: ReportingStateArchive, command: Parameters<typeof importReportingState>[2]) { const current = this.read(); const next = importReportingState(current, archive, command); if (next !== current) this.persistence.save(next); return next }
 }
