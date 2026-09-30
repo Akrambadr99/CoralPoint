@@ -91,3 +91,43 @@ it('preserves the risk reassessment draft while refreshing a legitimately change
   expect(screen.getByLabelText('Reviewed exposure (cents)')).toHaveValue(50000); expect(screen.getByLabelText('Updated risk evidence')).toHaveValue('Fresh issuer schedule supports only the remaining contested items.'); await user.click(screen.getByRole('button', { name: 'Reassess chargeback exposure' }));
   expect(sibling.read().case?.exposure).toBe(50000); expect(sibling.read().exposureAssessments).toHaveLength(3); expect(sibling.read().account.restricted).toBe(0); localStorage.clear();
 });
+
+import { applyReserveAdjustment, pendingReserveAdjustment, proposeReserveAdjustment, reserveAdjustmentStatus, reviewReserveAdjustment, withdrawReserveAdjustment } from './chargeback-reserve';
+const reserveEvidence = 'Updated issuer evidence supports the reviewed restricted balance.';
+function approvedAdjustment(targetExposure: number) {
+  const state = proposeReserveAdjustment(reservedCase(), { ...m('resize', 3, 'risk', 'Risk Officer'), targetExposure, evidence: reserveEvidence });
+  return reviewReserveAdjustment(state, { ...m('review-resize', 4, 'checker', 'Treasury Checker'), adjustmentId: 'resize', decision: 'approved', evidence: 'Independent checker reviewed the issuer evidence and reserve exposure.' });
+}
+it('reduces held funds atomically and preserves original reserve and approved evidence', () => {
+  const approved = approvedAdjustment(50000), before = structuredClone(approved);
+  const applied = applyReserveAdjustment(approved, { ...m('apply-resize', 5, 'maker', 'Treasury Maker'), adjustmentId: 'resize' });
+  expect(applied.account).toMatchObject({ available: 250000, restricted: 50000 }); expect(applied.reserve).toMatchObject({ available: 150000, committed: 50000 }); expect(applied.case?.exposure).toBe(50000);
+  expect(applied.account.available + applied.account.restricted).toBe(initialState.account.available); expect(applied.reserve.available + applied.reserve.committed).toBe(initialState.reserve.available);
+  expect(applied.postings[0]).toEqual(before.postings[0]); expect(applied.reserveAdjustments).toEqual(before.reserveAdjustments); expect(applied.reserveAdjustmentActions?.slice(0, 1)).toEqual(before.reserveAdjustmentActions); expect(applied.postings[1]).toMatchObject({ kind: 'reserve-release', debit: 25000, credit: 25000 }); expect(approved).toEqual(before);
+  const decided = approveRecovery(applied, m('recovery-review', 6, 'checker', 'Treasury Checker')); const recovered = recoverChargeback(decided, m('recover', 7, 'maker', 'Treasury Maker')); expect(recovered.account.restricted).toBe(0); expect(recovered.postings[2]?.debit).toBe(50000);
+});
+it('increases an independently reviewed reduced hold and refuses insufficient funds atomically', () => {
+  let smaller = applyReserveAdjustment(approvedAdjustment(50000), { ...m('reduce', 5, 'maker', 'Treasury Maker'), adjustmentId: 'resize' });
+  smaller = proposeReserveAdjustment(smaller, { ...m('increase', 6, 'risk', 'Risk Officer'), targetExposure: 65000, evidence: reserveEvidence }); smaller = reviewReserveAdjustment(smaller, { ...m('review-increase', 7, 'checker', 'Treasury Checker'), adjustmentId: 'increase', decision: 'approved', evidence: reserveEvidence });
+  const scarce = structuredClone(smaller); scarce.account.available = 10000; const original = structuredClone(scarce); expect(() => applyReserveAdjustment(scarce, { ...m('apply', 8, 'maker', 'Treasury Maker'), adjustmentId: 'increase' })).toThrow('Available funds'); expect(scarce).toEqual(original);
+  const applied = applyReserveAdjustment(smaller, { ...m('apply', 8, 'maker', 'Treasury Maker'), adjustmentId: 'increase' }); expect(applied.account.restricted).toBe(65000); expect(applied.reserve.committed).toBe(65000); expect(applied.postings.at(-1)).toMatchObject({ kind: 'reserve-increase', debit: 15000 });
+});
+it('releases a zero-target hold and settles the payment without fabricating recovery', () => {
+  const state = applyReserveAdjustment(approvedAdjustment(0), { ...m('release', 5, 'maker', 'Treasury Maker'), adjustmentId: 'resize' }); expect(state.payment.status).toBe('settled'); expect(state.case?.status).toBe('cancelled'); expect(state.account.available).toBe(initialState.account.available); expect(state.reserve.available).toBe(initialState.reserve.available); expect(state.postings).toHaveLength(2); expect(state.postings[1]?.kind).toBe('reserve-release');
+});
+it('requires independent review, blocks competing liability, and allows source-stale withdrawal with immutable approval', () => {
+  const pending = proposeReserveAdjustment(reservedCase(), { ...m('resize', 3, 'risk', 'Risk Officer'), targetExposure: 50000, evidence: reserveEvidence }); const snapshot = structuredClone(pending);
+  expect(() => approveRecovery(pending, m('competing', 4, 'checker', 'Treasury Checker'))).toThrow('pending reserve'); expect(() => reviewReserveAdjustment(pending, { ...m('self', 4, 'risk', 'Treasury Checker'), adjustmentId: 'resize', decision: 'approved', evidence: reserveEvidence })).toThrow('independent'); expect(pending).toEqual(snapshot);
+  const stale = approvedAdjustment(50000); stale.account.version++; const original = structuredClone(stale); expect(() => applyReserveAdjustment(stale, { ...m('apply', 5, 'maker', 'Treasury Maker'), adjustmentId: 'resize' })).toThrow('sources changed'); expect(stale).toEqual(original);
+  const withdrawn = withdrawReserveAdjustment(stale, { ...m('withdraw', 5, 'risk', 'Risk Officer'), adjustmentId: 'resize', evidence: 'Withdraw stale approval for a fresh source reconciliation.' }); expect(withdrawn.account).toEqual(stale.account); expect(withdrawn.reserveAdjustmentActions?.[0]).toEqual(stale.reserveAdjustmentActions?.[0]); expect(reserveAdjustmentStatus(withdrawn, 'resize')).toBe('withdrawn'); expect(pendingReserveAdjustment(withdrawn)).toBeUndefined();
+});
+it('rejects malformed pinned adjustments and loads old saved reserves without invented approvals', () => {
+  const malformed = approvedAdjustment(50000); malformed.reserveAdjustments![0]!.targetExposure = -1; const snapshot = structuredClone(malformed); expect(() => applyReserveAdjustment(malformed, { ...m('apply', 5, 'maker', 'Treasury Maker'), adjustmentId: 'resize' })).toThrow('does not reconcile'); expect(malformed).toEqual(snapshot);
+  const legacy = reservedCase(), repository = new Repository({ getItem: () => JSON.stringify(legacy), setItem: () => undefined }); expect(repository.read().reserveAdjustments).toEqual([]); expect(repository.read().reserveAdjustmentActions).toEqual([]);
+});
+it('preserves the adjustment draft after a sibling proposal conflict and restores focus to status', async () => {
+  localStorage.clear(); localStorage.setItem(Repository.key, JSON.stringify(reservedCase())); const user = userEvent.setup(); render(createElement(ChargebackReservePage)); await user.selectOptions(screen.getByLabelText('Chargeback role'), 'Risk Officer'); await user.type(screen.getByLabelText('Reserve adjustment evidence'), reserveEvidence);
+  const sibling = new Repository(localStorage); sibling.commit(3, (value) => proposeReserveAdjustment(value, { ...m('sibling-resize', 3, 'risk', 'Risk Officer'), targetExposure: 60000, evidence: reserveEvidence }));
+  await user.click(screen.getByRole('button', { name: 'Propose reserve adjustment' })); expect(screen.getByRole('status')).toHaveTextContent('Another session changed'); expect(screen.getByRole('status')).toHaveFocus(); expect(screen.getByLabelText('Reserve adjustment evidence')).toHaveValue(reserveEvidence);
+  await user.click(screen.getByRole('button', { name: 'Refresh chargeback' })); await user.type(screen.getByLabelText('Reserve review or withdrawal evidence'), 'Withdraw this superseded request before applying the latest issuer findings.'); await user.click(screen.getByRole('button', { name: 'Withdraw reserve adjustment' })); expect(screen.getByLabelText('Revised held exposure (cents)')).toHaveValue(50000); expect(screen.getByLabelText('Reserve adjustment evidence')).toHaveValue(reserveEvidence); expect(sibling.read().account.restricted).toBe(75000); localStorage.clear();
+});

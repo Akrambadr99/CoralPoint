@@ -1,15 +1,19 @@
 export type Role = 'Disputes Analyst' | 'Risk Officer' | 'Treasury Maker' | 'Treasury Checker';
 export interface LiabilityDecision { id: string; caseId: string; reservedExposure: number; recoverableAmount: number; releasedAmount: number; evidence: string; decidedBy: string; immutable: true }
 export interface ExposureAssessment { id: string; caseId: string; previousAssessmentId: string | null; previousExposure: number | null; exposure: number; evidence: string; assessedBy: string; paymentVersion: number; accountVersion: number; reserveVersion: number; immutable: true }
+export interface ReserveAdjustment { id: string; caseId: string; previousExposure: number; targetExposure: number; evidence: string; proposedBy: string; paymentVersion: number; accountVersion: number; reserveVersion: number; immutable: true }
+export interface ReserveAdjustmentAction { id: string; adjustmentId: string; action: 'approved' | 'rejected' | 'withdrawn' | 'applied'; actor: string; evidence: string; immutable: true }
 export interface State {
   revision: number;
   payment: { id: string; version: number; status: 'settled' | 'disputed' | 'recovered'; amount: number };
   account: { id: string; version: number; available: number; restricted: number };
   reserve: { version: number; available: number; committed: number };
   case: null | { id: string; status: 'opened' | 'assessed' | 'reserved' | 'approved' | 'recovered' | 'cancelled'; owner: string; paymentVersion: number; accountVersion: number; reserveVersion: number; exposure?: number; maker?: string; assessor?: string; liabilityDecisionId?: string; assessmentId?: string };
+  reserveAdjustments?: ReserveAdjustment[];
+  reserveAdjustmentActions?: ReserveAdjustmentAction[];
   liabilityDecisions?: LiabilityDecision[];
   exposureAssessments?: ExposureAssessment[];
-  postings: { id: string; kind: 'reserve' | 'recovery' | 'reserve-release'; debit: number; credit: number; immutable: true }[];
+  postings: { id: string; kind: 'reserve' | 'reserve-increase' | 'recovery' | 'reserve-release'; debit: number; credit: number; immutable: true }[];
   events: { id: string; action: string; actor: string }[];
 }
 export const initialState: State = { revision: 0, payment: { id: 'PAY-440', version: 6, status: 'settled', amount: 75000 }, account: { id: 'MERCHANT-8', version: 9, available: 300000, restricted: 0 }, reserve: { version: 4, available: 200000, committed: 0 }, case: null, liabilityDecisions: [], exposureAssessments: [], postings: [], events: [] };
@@ -59,11 +63,13 @@ export function placeReserve(state: State, command: Meta) {
 }
 export function approveRecovery(state: State, command: Meta) {
   assert(command.actor.role === 'Treasury Checker', 'Only treasury checkers can approve recovery.'); const next = begin(state, command), current = active(next);
+  assert(!pendingReserveAdjustment(next), 'Resolve the pending reserve adjustment before liability approval.');
   assert(current.status === 'reserved' && command.actor.id !== current.maker && command.actor.id !== current.owner, 'Independent checker approval is required.');
   assert(current.accountVersion === next.account.version && current.reserveVersion === next.reserve.version, 'Reserved balances changed before approval.'); current.status = 'approved'; return done(next, command, 'chargeback-recovery-approved');
 }
 export function adjudicateLiability(state: State, command: Meta & { recoverableAmount: number; evidence: string }) {
   assert(command.actor.role === 'Treasury Checker', 'Only treasury checkers can decide chargeback liability.'); const next = begin(state, command), current = active(next);
+  assert(!pendingReserveAdjustment(next), 'Resolve the pending reserve adjustment before liability approval.');
   assert(current.status === 'reserved' && current.exposure && command.actor.id.trim().length > 0 && ![current.owner, current.maker, current.assessor].includes(command.actor.id), 'An independent checker must decide a reserved case.');
   assert(current.paymentVersion === next.payment.version && current.accountVersion === next.account.version && current.reserveVersion === next.reserve.version, 'Payment or reserved balances changed before liability review.');
   assert(Number.isSafeInteger(command.recoverableAmount) && command.recoverableAmount >= 0 && command.recoverableAmount <= current.exposure, 'Recoverable liability must be between zero and reserved exposure.');
@@ -89,6 +95,64 @@ export function recoverChargeback(state: State, command: Meta) {
 export class Repository {
   static key = 'ledgerspring:chargeback-reserve:v1'; private storage: Pick<Storage, 'getItem' | 'setItem'>;
   constructor(storage: Pick<Storage, 'getItem' | 'setItem'>) { this.storage = storage; }
-  read() { const raw = this.storage.getItem(Repository.key); const state = raw ? JSON.parse(raw) as State : structuredClone(initialState); state.liabilityDecisions ??= []; state.exposureAssessments ??= []; return state; }
+  read() { const raw = this.storage.getItem(Repository.key); const state = raw ? JSON.parse(raw) as State : structuredClone(initialState); state.liabilityDecisions ??= []; state.exposureAssessments ??= []; state.reserveAdjustments ??= []; state.reserveAdjustmentActions ??= []; return state; }
   commit(expected: number, operation: (state: State) => State) { const current = this.read(); assert(current.revision === expected, 'Another session changed chargeback recovery. Refresh before retrying.'); const next = operation(current); this.storage.setItem(Repository.key, JSON.stringify(next)); return next; }
+}
+
+export function reserveAdjustmentStatus(state: State, id: string) {
+  return state.reserveAdjustmentActions?.filter((action) => action.adjustmentId === id).at(-1)?.action ?? 'pending';
+}
+export function pendingReserveAdjustment(state: State) {
+  return state.reserveAdjustments?.find((item) => item.caseId === state.case?.id && ['pending', 'approved'].includes(reserveAdjustmentStatus(state, item.id)));
+}
+function adjustmentSources(state: State, adjustment: ReserveAdjustment) {
+  const current = active(state);
+  assert(current.status === 'reserved' && state.payment.status === 'disputed' && current.id === adjustment.caseId && current.exposure === adjustment.previousExposure, 'The reserved case no longer matches this adjustment.');
+  assert(adjustment.paymentVersion === state.payment.version && adjustment.accountVersion === state.account.version && adjustment.reserveVersion === state.reserve.version, 'Reserved payment or balance sources changed. Withdraw this adjustment and review current sources.');
+}
+export function proposeReserveAdjustment(state: State, command: Meta & { targetExposure: number; evidence: string }) {
+  assert(command.actor.role === 'Risk Officer', 'Only risk officers can propose reserve adjustments.');
+  const next = begin(state, command), current = active(next);
+  assert(current.status === 'reserved' && next.payment.status === 'disputed' && command.actor.id.trim() && ![current.owner, current.maker].includes(command.actor.id), 'Independent risk review of a held reserve is required.');
+  assert(!pendingReserveAdjustment(next), 'Resolve the pending reserve adjustment first.');
+  assert(typeof current.exposure === 'number' && Number.isSafeInteger(current.exposure) && Number.isSafeInteger(command.targetExposure) && command.targetExposure >= 0 && command.targetExposure <= next.payment.amount && command.targetExposure !== current.exposure && command.evidence.trim().length >= 20, 'A changed reserve amount within the payment and substantive evidence are required.');
+  const proposal: ReserveAdjustment = { id: command.id, caseId: current.id, previousExposure: current.exposure, targetExposure: command.targetExposure, evidence: command.evidence.trim(), proposedBy: command.actor.id, paymentVersion: next.payment.version, accountVersion: next.account.version, reserveVersion: next.reserve.version, immutable: true };
+  adjustmentSources(next, proposal); next.reserveAdjustments ??= []; next.reserveAdjustments.push(proposal);
+  return done(next, command, 'chargeback-reserve-adjustment-proposed');
+}
+function adjustmentById(state: State, id: string) {
+  const matches = state.reserveAdjustments?.filter((item) => item.id === id) ?? [];
+  assert(matches.length === 1 && matches[0], 'Reserve adjustment evidence is missing or ambiguous.'); return matches[0];
+}
+export function reviewReserveAdjustment(state: State, command: Meta & { adjustmentId: string; decision: 'approved' | 'rejected'; evidence: string }) {
+  assert(command.actor.role === 'Treasury Checker', 'Only treasury checkers can review reserve adjustments.');
+  const next = begin(state, command), current = active(next), proposal = adjustmentById(next, command.adjustmentId);
+  assert(reserveAdjustmentStatus(next, proposal.id) === 'pending' && command.actor.id.trim() && ![current.owner, current.maker, current.assessor, proposal.proposedBy].includes(command.actor.id), 'An independent checker must review the pending adjustment.');
+  assert(['approved', 'rejected'].includes(command.decision) && command.evidence.trim().length >= 20, 'Adjustment review requires a decision and supporting evidence.');
+  adjustmentSources(next, proposal); next.reserveAdjustmentActions ??= []; next.reserveAdjustmentActions.push({ id: command.id, adjustmentId: proposal.id, action: command.decision, actor: command.actor.id, evidence: command.evidence.trim(), immutable: true });
+  return done(next, command, `chargeback-reserve-adjustment-${command.decision}`);
+}
+export function withdrawReserveAdjustment(state: State, command: Meta & { adjustmentId: string; evidence: string }) {
+  const next = begin(state, command), proposal = adjustmentById(next, command.adjustmentId);
+  assert(command.actor.role === 'Risk Officer' && command.actor.id === proposal.proposedBy && ['pending', 'approved'].includes(reserveAdjustmentStatus(next, proposal.id)), 'Only the proposing risk officer can withdraw an unapplied adjustment.');
+  assert(command.evidence.trim().length >= 20, 'Withdrawal requires supporting evidence.');
+  next.reserveAdjustmentActions ??= []; next.reserveAdjustmentActions.push({ id: command.id, adjustmentId: proposal.id, action: 'withdrawn', actor: command.actor.id, evidence: command.evidence.trim(), immutable: true });
+  return done(next, command, 'chargeback-reserve-adjustment-withdrawn');
+}
+export function applyReserveAdjustment(state: State, command: Meta & { adjustmentId: string }) {
+  assert(command.actor.role === 'Treasury Maker', 'Only treasury makers can adjust held funds.');
+  const next = begin(state, command), current = active(next), proposal = adjustmentById(next, command.adjustmentId);
+  const reviews = next.reserveAdjustmentActions?.filter((item) => item.adjustmentId === proposal.id && item.action === 'approved') ?? [];
+  assert(command.actor.id === current.maker && reserveAdjustmentStatus(next, proposal.id) === 'approved' && reviews.length === 1 && reviews[0]?.immutable === true && ![current.owner, current.maker, current.assessor, proposal.proposedBy].includes(reviews[0].actor) && reviews[0].actor.trim() && reviews[0].evidence.trim().length >= 20, 'The original maker requires an independent approved adjustment.');
+  assert((proposal as { immutable: unknown }).immutable === true && Number.isSafeInteger(proposal.previousExposure) && proposal.previousExposure > 0 && Number.isSafeInteger(proposal.targetExposure) && proposal.targetExposure >= 0 && proposal.targetExposure <= next.payment.amount && proposal.targetExposure !== proposal.previousExposure && proposal.evidence.trim().length >= 20, 'Pinned reserve adjustment does not reconcile.');
+  adjustmentSources(next, proposal);
+  const delta = proposal.targetExposure - proposal.previousExposure;
+  assert(next.account.restricted >= proposal.previousExposure && next.reserve.committed >= proposal.previousExposure, 'Held balances cannot cover this adjustment.');
+  assert(delta <= 0 || (next.account.available >= delta && next.reserve.available >= delta), 'Available funds cannot cover the reserve increase.');
+  next.account.available -= delta; next.account.restricted += delta; next.account.version++; next.reserve.available -= delta; next.reserve.committed += delta; next.reserve.version++;
+  current.exposure = proposal.targetExposure; current.paymentVersion = next.payment.version; current.accountVersion = next.account.version; current.reserveVersion = next.reserve.version;
+  if (proposal.targetExposure === 0) { current.status = 'cancelled'; next.payment.status = 'settled'; next.payment.version++; current.paymentVersion = next.payment.version; }
+  next.postings.push({ id: command.id, kind: delta > 0 ? 'reserve-increase' : 'reserve-release', debit: Math.abs(delta), credit: Math.abs(delta), immutable: true });
+  next.reserveAdjustmentActions ??= []; next.reserveAdjustmentActions.push({ id: command.id, adjustmentId: proposal.id, action: 'applied', actor: command.actor.id, evidence: proposal.evidence, immutable: true });
+  return done(next, command, 'chargeback-reserve-adjustment-applied');
 }
