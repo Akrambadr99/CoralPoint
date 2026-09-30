@@ -46,7 +46,7 @@ export function approveRecovery(state: State, command: Meta) {
 }
 export function adjudicateLiability(state: State, command: Meta & { recoverableAmount: number; evidence: string }) {
   assert(command.actor.role === 'Treasury Checker', 'Only treasury checkers can decide chargeback liability.'); const next = begin(state, command), current = active(next);
-  assert(current.status === 'reserved' && current.exposure && ![current.owner, current.maker, current.assessor].includes(command.actor.id), 'An independent checker must decide a reserved case.');
+  assert(current.status === 'reserved' && current.exposure && command.actor.id.trim().length > 0 && ![current.owner, current.maker, current.assessor].includes(command.actor.id), 'An independent checker must decide a reserved case.');
   assert(current.paymentVersion === next.payment.version && current.accountVersion === next.account.version && current.reserveVersion === next.reserve.version, 'Payment or reserved balances changed before liability review.');
   assert(Number.isSafeInteger(command.recoverableAmount) && command.recoverableAmount >= 0 && command.recoverableAmount <= current.exposure, 'Recoverable liability must be between zero and reserved exposure.');
   assert(command.evidence.trim().length >= 20, 'Final liability evidence must contain at least 20 characters.');
@@ -58,8 +58,8 @@ export function recoverChargeback(state: State, command: Meta) {
   assert(command.actor.role === 'Treasury Maker', 'Only treasury makers can recover chargebacks.'); const next = begin(state, command), current = active(next);
   assert(current.status === 'approved' && current.exposure && command.actor.id === current.maker, 'Approved case must be recovered by its maker.');
   assert(current.paymentVersion === next.payment.version && current.accountVersion === next.account.version && current.reserveVersion === next.reserve.version, 'Balances changed before recovery.');
-  const decision = next.liabilityDecisions?.find((item) => item.id === current.liabilityDecisionId);
-  assert(!current.liabilityDecisionId || (decision?.caseId === current.id && decision.reservedExposure === current.exposure && decision.recoverableAmount + decision.releasedAmount === current.exposure), 'Pinned liability decision is missing or does not reconcile.');
+  const decisions = current.liabilityDecisionId ? next.liabilityDecisions?.filter((item) => item.id === current.liabilityDecisionId) ?? [] : [], decision = decisions[0];
+  assert(!current.liabilityDecisionId || (decisions.length === 1 && decision?.caseId === current.id && decision.reservedExposure === current.exposure && Number.isSafeInteger(decision.recoverableAmount) && Number.isSafeInteger(decision.releasedAmount) && decision.recoverableAmount >= 0 && decision.releasedAmount >= 0 && decision.recoverableAmount + decision.releasedAmount === current.exposure), 'Pinned liability decision is missing or does not reconcile.');
   const recoverable = decision?.recoverableAmount ?? current.exposure, released = current.exposure - recoverable;
   assert(next.account.restricted >= current.exposure && next.reserve.committed >= current.exposure, 'Reserved funds cannot cover the approved disposition.');
   next.account.restricted -= current.exposure; next.account.available += released; next.account.version++; next.reserve.committed -= current.exposure; next.reserve.available += released; next.reserve.version++;

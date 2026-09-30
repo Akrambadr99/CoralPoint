@@ -37,3 +37,23 @@ describe('final chargeback liability', () => {
     expect(repository.read().liabilityDecisions).toEqual([]); expect(repository.read().case?.status).toBe('reserved');
   });
 });
+
+it('rejects balanced but negative or fractional persisted liability before posting funds', () => {
+  const decided = adjudicateLiability(reservedCase(), { ...m('decision', 3, 'checker', 'Treasury Checker'), recoverableAmount: 45000, evidence: 'Issuer evidence records final merchant liability for this payment.' });
+  for (const [recoverableAmount, releasedAmount] of [[-1, 75001], [45000.5, 29999.5]]) {
+    const malformed = structuredClone(decided), decision = malformed.liabilityDecisions?.[0]; if (!decision) throw new Error('Expected pinned decision.');
+    decision.recoverableAmount = recoverableAmount ?? 0; decision.releasedAmount = releasedAmount ?? 0; const snapshot = structuredClone(malformed);
+    expect(() => recoverChargeback(malformed, m('post', 4, 'maker', 'Treasury Maker'))).toThrow('Pinned liability'); expect(malformed).toEqual(snapshot);
+  }
+  const duplicate = structuredClone(decided), decision = duplicate.liabilityDecisions?.[0]; if (!decision) throw new Error('Expected pinned decision.'); duplicate.liabilityDecisions?.push(structuredClone(decision));
+  expect(() => recoverChargeback(duplicate, m('post', 4, 'maker', 'Treasury Maker'))).toThrow('Pinned liability');
+  expect(() => adjudicateLiability(reservedCase(), { ...m('blank', 3, '', 'Treasury Checker'), recoverableAmount: 45000, evidence: 'A review must identify the independent authorizing checker.' })).toThrow('independent');
+});
+
+import type { LiabilityDecision } from './chargeback-reserve';
+it('ignores unpinned orphan decision data when executing an existing full-liability approval', () => {
+  const approved = approveRecovery(reservedCase(), m('approve', 3, 'checker', 'Treasury Checker'));
+  approved.liabilityDecisions = [{ id: undefined, caseId: approved.case?.id, reservedExposure: 75000, recoverableAmount: 0, releasedAmount: 75000, evidence: 'Unrelated damaged legacy receipt must never authorize fund release.', decidedBy: 'checker', immutable: true } as unknown as LiabilityDecision];
+  const posted = recoverChargeback(approved, m('post', 4, 'maker', 'Treasury Maker'));
+  expect(posted.account).toMatchObject({ available: 225000, restricted: 0 }); expect(posted.reserve).toMatchObject({ available: 125000, committed: 0 }); expect(posted.postings[1]).toMatchObject({ kind: 'recovery', debit: 75000 }); expect(posted.liabilityDecisions).toEqual(approved.liabilityDecisions);
+});
