@@ -1,6 +1,6 @@
 import{describe,expect,it}from'vitest';import{approveRecovery,assessExposure,initialState,openCase,placeReserve,recoverChargeback,type Role}from'./chargeback-reserve';const m=(id:string,r:number,a:string,role:Role)=>({id,expectedRevision:r,actor:{id:a,role}});describe('chargeback reserve',()=>{it('recovers an independently approved dispute through immutable reserve postings',()=>{let s=openCase(initialState,m('o',0,'analyst','Disputes Analyst'));s=assessExposure(s,{...m('a',1,'risk','Risk Officer'),amount:75000,evidence:'Issuer evidence confirms the full disputed settlement exposure.'});s=placeReserve(s,m('r',2,'maker','Treasury Maker'));s=approveRecovery(s,m('v',3,'checker','Treasury Checker'));s=recoverChargeback(s,m('x',4,'maker','Treasury Maker'));expect(s.payment.status).toBe('recovered');expect(s.account).toMatchObject({available:225000,restricted:0});expect(s.reserve).toMatchObject({available:125000,committed:0});expect(s.postings).toHaveLength(2)});it('rejects reserve placement after an account version conflict',()=>{let s=openCase(initialState,m('o',0,'analyst','Disputes Analyst'));s=assessExposure(s,{...m('a',1,'risk','Risk Officer'),amount:75000,evidence:'Issuer evidence confirms the full disputed settlement exposure.'});s.account.version++;expect(()=>placeReserve(s,m('r',2,'maker','Treasury Maker'))).toThrow('changed')})});
 
-import { adjudicateLiability, Repository } from './chargeback-reserve';
+import { activateSettledChargebackPayment, closeChargebackCase, adjudicateLiability, Repository } from './chargeback-reserve';
 function reservedCase() { let state = openCase(initialState, m('open', 0, 'analyst', 'Disputes Analyst')); state = assessExposure(state, { ...m('assess', 1, 'risk', 'Risk Officer'), amount: 75000, evidence: 'Issuer confirms an unsettled dispute for the payment.' }); return placeReserve(state, m('reserve', 2, 'maker', 'Treasury Maker')); }
 describe('final chargeback liability', () => {
   it('posts partial recovery and releases the remainder without rewriting reserve evidence', () => {
@@ -130,4 +130,39 @@ it('preserves the adjustment draft after a sibling proposal conflict and restore
   const sibling = new Repository(localStorage); sibling.commit(3, (value) => proposeReserveAdjustment(value, { ...m('sibling-resize', 3, 'risk', 'Risk Officer'), targetExposure: 60000, evidence: reserveEvidence }));
   await user.click(screen.getByRole('button', { name: 'Propose reserve adjustment' })); expect(screen.getByRole('status')).toHaveTextContent('Another session changed'); expect(screen.getByRole('status')).toHaveFocus(); expect(screen.getByLabelText('Reserve adjustment evidence')).toHaveValue(reserveEvidence);
   await user.click(screen.getByRole('button', { name: 'Refresh chargeback' })); await user.type(screen.getByLabelText('Reserve review or withdrawal evidence'), 'Withdraw this superseded request before applying the latest issuer findings.'); await user.click(screen.getByRole('button', { name: 'Withdraw reserve adjustment' })); expect(screen.getByLabelText('Revised held exposure (cents)')).toHaveValue(50000); expect(screen.getByLabelText('Reserve adjustment evidence')).toHaveValue(reserveEvidence); expect(sibling.read().account.restricted).toBe(75000); localStorage.clear();
+});
+describe('successive merchant chargeback cases', () => {
+  function terminal() { const decided = adjudicateLiability(reservedCase(), { ...m('decision', 3, 'checker', 'Treasury Checker'), recoverableAmount: 45000, evidence: 'Issuer independently confirms partial merchant liability.' }); return recoverChargeback(decided, m('recover', 4, 'maker', 'Treasury Maker')); }
+  const close = { closingEvidence: 'All issuer liability and treasury posting evidence has been reconciled.', closedOn: '2026-11-04' };
+  it('closes and selects a second real merchant payment while conserving balances and historical evidence', () => {
+    const first = terminal(), closed = closeChargebackCase(first, { ...m('close', first.revision, 'checker', 'Treasury Checker'), ...close });
+    expect(closed.account).toEqual(first.account); expect(closed.reserve).toEqual(first.reserve); expect(closed.postings).toEqual(first.postings); expect(closed.case).toBeNull(); expect(closed.completedCases?.[0]?.payment).not.toBe(closed.payment); expect(closed.completedCases?.[0]?.postingIds).toEqual(first.postings.map(item => item.id));
+    let next = activateSettledChargebackPayment(closed, { ...m('select', closed.revision, 'analyst', 'Disputes Analyst'), paymentId: 'PAY-441', expectedPaymentVersion: 1 });
+    const history = structuredClone(next.completedCases), priorPostings = structuredClone(next.postings);
+    expect(next.payment).toMatchObject({ id: 'PAY-441', accountId: 'MERCHANT-8', amount: 50000, settlementReference: 'MERCHANT-8-SETTLEMENT-441' }); expect(next.settledPayments?.map(item => item.id)).toEqual(['PAY-442']);
+    next = openCase(next, m('second-open', next.revision, 'analyst', 'Disputes Analyst')); next = assessExposure(next, { ...m('second-assess', next.revision, 'risk', 'Risk Officer'), amount: 50000, evidence: 'Issuer evidence confirms the second disputed merchant payment.' }); next = placeReserve(next, m('second-reserve', next.revision, 'maker', 'Treasury Maker')); next = approveRecovery(next, m('second-approve', next.revision, 'checker', 'Treasury Checker')); next = recoverChargeback(next, m('second-recover', next.revision, 'maker', 'Treasury Maker')); next = closeChargebackCase(next, { ...m('second-close', next.revision, 'checker', 'Treasury Checker'), ...close });
+    expect(next.account).toMatchObject({ available: 205000, restricted: 0 }); expect(next.reserve).toMatchObject({ available: 105000, committed: 0 }); expect(next.postings.slice(0, priorPostings.length)).toEqual(priorPostings); expect(next.completedCases?.[0]).toEqual(history?.[0]); expect(next.completedCases?.[1]?.postingIds).toEqual(['second-reserve', 'second-recover']);
+  });
+  it('blocks unresolved, self-reviewed, malformed, or stale closure with no partial mutation', () => {
+    const reserved = reservedCase(); expect(() => closeChargebackCase(reserved, { ...m('close', reserved.revision, 'checker', 'Treasury Checker'), ...close })).toThrow('terminal');
+    const first = terminal(), snapshot = structuredClone(first);
+    expect(() => closeChargebackCase(first, { ...m('close', first.revision, 'maker', 'Treasury Checker'), ...close })).toThrow('independently');
+    const malformed = structuredClone(first); malformed.postings.pop(); expect(() => closeChargebackCase(malformed, { ...m('close', malformed.revision, 'checker', 'Treasury Checker'), ...close })).toThrow('placements');
+    expect(() => closeChargebackCase(first, { ...m('close', first.revision - 1, 'checker', 'Treasury Checker'), ...close })).toThrow('changed');
+    expect(() => closeChargebackCase(first, { ...m('close', first.revision, 'checker', 'Treasury Checker'), ...close, closedOn: '2026-02-30' })).toThrow('valid business'); expect(first).toEqual(snapshot);
+  });
+  it('rejects unavailable, wrong-account or duplicate settled sources without fabricating a join', () => {
+    const first = terminal(), closed = closeChargebackCase(first, { ...m('close', first.revision, 'checker', 'Treasury Checker'), ...close }), command = { ...m('select', closed.revision, 'analyst', 'Disputes Analyst'), paymentId: 'PAY-441', expectedPaymentVersion: 1 };
+    expect(() => activateSettledChargebackPayment(first, { ...command, expectedRevision: first.revision })).toThrow('Close the current');
+    expect(() => activateSettledChargebackPayment(closed, { ...command, paymentId: 'PAY-101' })).toThrow('authoritative');
+    const other = structuredClone(closed); other.settledPayments![0]!.accountId = 'OPERATING-USD'; expect(() => activateSettledChargebackPayment(other, command)).toThrow('inconsistent');
+    const invalidDate = structuredClone(closed); invalidDate.settledPayments![0]!.settledOn = '2026-02-30'; expect(() => activateSettledChargebackPayment(invalidDate, command)).toThrow('inconsistent');
+    expect(() => activateSettledChargebackPayment(closed, { ...command, expectedPaymentVersion: 2 })).toThrow('stale');
+    expect(() => openCase(closed, m('duplicate', closed.revision, 'analyst', 'Disputes Analyst'))).toThrow('duplicate');
+  });
+  it('loads a legacy single-case shape with no invented payments and closes its untagged posting evidence', () => {
+    const legacy = terminal(); delete legacy.settledPayments; delete legacy.completedCases; for (const posting of legacy.postings) delete posting.caseId;
+    const loaded = new Repository({ getItem: () => JSON.stringify(legacy), setItem: () => undefined }).read();
+    expect(loaded.settledPayments).toEqual([]); expect(loaded.completedCases).toEqual([]); const closed = closeChargebackCase(loaded, { ...m('close', loaded.revision, 'checker', 'Treasury Checker'), ...close }); expect(closed.completedCases?.[0]?.postingIds).toEqual(legacy.postings.map(item => item.id)); expect(closed.settledPayments).toEqual([]);
+  });
 });

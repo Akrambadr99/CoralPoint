@@ -5,7 +5,9 @@ export interface ReserveAdjustment { id: string; caseId: string; previousExposur
 export interface ReserveAdjustmentAction { id: string; adjustmentId: string; action: 'approved' | 'rejected' | 'withdrawn' | 'applied'; actor: string; evidence: string; immutable: true }
 export interface State {
   revision: number;
-  payment: { id: string; version: number; status: 'settled' | 'disputed' | 'recovered'; amount: number };
+  settledPayments?: { id: string; version: number; status: 'settled'; amount: number; accountId: string; settlementReference: string; settledOn: string }[];
+  completedCases?: { id: string; case: NonNullable<State['case']>; payment: State['payment']; accountId: string; assessmentIds: string[]; liabilityDecisionIds: string[]; adjustmentIds: string[]; postingIds: string[]; closingEvidence: string; closedBy: string; closedOn: string; immutable: true }[];
+  payment: { accountId?: string; settlementReference?: string; settledOn?: string; id: string; version: number; status: 'settled' | 'disputed' | 'recovered'; amount: number };
   account: { id: string; version: number; available: number; restricted: number };
   reserve: { version: number; available: number; committed: number };
   case: null | { id: string; status: 'opened' | 'assessed' | 'reserved' | 'approved' | 'recovered' | 'cancelled'; owner: string; paymentVersion: number; accountVersion: number; reserveVersion: number; exposure?: number; maker?: string; assessor?: string; liabilityDecisionId?: string; assessmentId?: string };
@@ -13,10 +15,10 @@ export interface State {
   reserveAdjustmentActions?: ReserveAdjustmentAction[];
   liabilityDecisions?: LiabilityDecision[];
   exposureAssessments?: ExposureAssessment[];
-  postings: { id: string; kind: 'reserve' | 'reserve-increase' | 'recovery' | 'reserve-release'; debit: number; credit: number; immutable: true }[];
+  postings: { caseId?: string; id: string; kind: 'reserve' | 'reserve-increase' | 'recovery' | 'reserve-release'; debit: number; credit: number; immutable: true }[];
   events: { id: string; action: string; actor: string }[];
 }
-export const initialState: State = { revision: 0, payment: { id: 'PAY-440', version: 6, status: 'settled', amount: 75000 }, account: { id: 'MERCHANT-8', version: 9, available: 300000, restricted: 0 }, reserve: { version: 4, available: 200000, committed: 0 }, case: null, liabilityDecisions: [], exposureAssessments: [], postings: [], events: [] };
+export const initialState: State = { revision: 0, settledPayments: [{ id: 'PAY-441', version: 1, status: 'settled', amount: 50000, accountId: 'MERCHANT-8', settlementReference: 'MERCHANT-8-SETTLEMENT-441', settledOn: '2026-11-01' }, { id: 'PAY-442', version: 1, status: 'settled', amount: 40000, accountId: 'MERCHANT-8', settlementReference: 'MERCHANT-8-SETTLEMENT-442', settledOn: '2026-11-02' }], completedCases: [], payment: { id: 'PAY-440', version: 6, status: 'settled', amount: 75000 }, account: { id: 'MERCHANT-8', version: 9, available: 300000, restricted: 0 }, reserve: { version: 4, available: 200000, committed: 0 }, case: null, liabilityDecisions: [], exposureAssessments: [], postings: [], events: [] };
 interface Meta { id: string; expectedRevision: number; actor: { id: string; role: Role } }
 function assert(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
 function begin(state: State, command: Meta) { assert(state.revision === command.expectedRevision, 'Chargeback case changed. Refresh before retrying.'); assert(!state.events.some((event) => event.id === command.id), 'Command already applied.'); return structuredClone(state); }
@@ -24,6 +26,7 @@ function done(state: State, command: Meta, action: string) { state.revision++; s
 function active(state: State) { assert(state.case, 'No chargeback case exists.'); return state.case; }
 export function openCase(state: State, command: Meta) {
   assert(command.actor.role === 'Disputes Analyst', 'Only disputes analysts can open chargebacks.'); const next = begin(state, command);
+  assert(!next.completedCases?.some(item => item.payment.id === next.payment.id), 'A closed payment must not create a duplicate chargeback case.');
   assert(next.payment.status === 'settled' && !next.case, 'Settled payment without an open case is required.');
   next.case = { id: command.id + '-case', status: 'opened', owner: command.actor.id, paymentVersion: next.payment.version, accountVersion: next.account.version, reserveVersion: next.reserve.version }; next.payment.status = 'disputed';
   return done(next, command, 'chargeback-opened');
@@ -59,7 +62,7 @@ export function placeReserve(state: State, command: Meta) {
   assert(next.reserve.available >= current.exposure && next.account.available >= current.exposure, 'Available funds cannot cover exposure.');
   next.reserve.available -= current.exposure; next.reserve.committed += current.exposure; next.reserve.version++; next.account.available -= current.exposure; next.account.restricted += current.exposure; next.account.version++;
   current.reserveVersion = next.reserve.version; current.accountVersion = next.account.version; current.maker = command.actor.id; current.status = 'reserved';
-  next.postings.push({ id: command.id, kind: 'reserve', debit: current.exposure, credit: current.exposure, immutable: true }); return done(next, command, 'chargeback-reserve-placed');
+  next.postings.push({ caseId: current.id, id: command.id, kind: 'reserve', debit: current.exposure, credit: current.exposure, immutable: true }); return done(next, command, 'chargeback-reserve-placed');
 }
 export function approveRecovery(state: State, command: Meta) {
   assert(command.actor.role === 'Treasury Checker', 'Only treasury checkers can approve recovery.'); const next = begin(state, command), current = active(next);
@@ -88,14 +91,45 @@ export function recoverChargeback(state: State, command: Meta) {
   assert(next.account.restricted >= current.exposure && next.reserve.committed >= current.exposure, 'Reserved funds cannot cover the approved disposition.');
   next.account.restricted -= current.exposure; next.account.available += released; next.account.version++; next.reserve.committed -= current.exposure; next.reserve.available += released; next.reserve.version++;
   next.payment.status = recoverable > 0 ? 'recovered' : 'settled'; next.payment.version++; current.status = recoverable > 0 ? 'recovered' : 'cancelled';
-  if (recoverable > 0) next.postings.push({ id: command.id, kind: 'recovery', debit: recoverable, credit: recoverable, immutable: true });
-  if (released > 0) next.postings.push({ id: command.id + '-release', kind: 'reserve-release', debit: released, credit: released, immutable: true });
+  if (recoverable > 0) next.postings.push({ caseId: current.id, id: command.id, kind: 'recovery', debit: recoverable, credit: recoverable, immutable: true });
+  if (released > 0) next.postings.push({ caseId: current.id, id: command.id + '-release', kind: 'reserve-release', debit: released, credit: released, immutable: true });
   return done(next, command, recoverable > 0 ? 'chargeback-recovered' : 'chargeback-dismissed-reserve-released');
+}
+export function closeChargebackCase(state: State, command: Meta & { closingEvidence: string; closedOn: string }) {
+  assert(command.actor.role === 'Treasury Checker' && command.actor.id.trim(), 'An identified treasury checker must close a chargeback case.');
+  const next = begin(state, command), current = active(next);
+  assert(['recovered', 'cancelled'].includes(current.status) && ![current.owner, current.maker, current.assessor].includes(command.actor.id), 'An independently reviewed terminal case is required.');
+  assert(next.payment.status !== 'disputed' && next.account.restricted === 0 && next.reserve.committed === 0 && !pendingReserveAdjustment(next), 'All held funds and pending reserve adjustments must be resolved before closure.');
+  assert(command.closingEvidence.trim().length >= 20 && /^20\d{2}-\d{2}-\d{2}$/.test(command.closedOn) && !Number.isNaN(Date.parse(command.closedOn)) && new Date(command.closedOn).toISOString().slice(0, 10) === command.closedOn, 'Substantive closing evidence and a valid business date are required.');
+  assert(!next.payment.settledOn || command.closedOn >= next.payment.settledOn, 'Case closure cannot precede its settlement date.');
+  next.completedCases ??= [];
+  assert(!next.completedCases.some(item => item.case.id === current.id || item.payment.id === next.payment.id), 'This payment or case was already closed.');
+  const postings = next.postings.filter(item => item.caseId === current.id || (!item.caseId && next.completedCases?.length === 0));
+  assert(postings.length > 0 && postings.every(item => (item as { immutable: unknown }).immutable === true && Number.isSafeInteger(item.debit) && item.debit >= 0 && item.debit === item.credit), 'Closure requires intact balanced case posting evidence.');
+  const reservePlaced = postings.filter(item => ['reserve', 'reserve-increase'].includes(item.kind)).reduce((sum, item) => sum + item.debit, 0);
+  const disposed = postings.filter(item => ['recovery', 'reserve-release'].includes(item.kind)).reduce((sum, item) => sum + item.debit, 0);
+  assert(reservePlaced > 0 && reservePlaced === disposed, 'Case reserve placements must equal recovery plus released funds.');
+  const adjustments = next.reserveAdjustments?.filter(item => item.caseId === current.id) ?? [];
+  next.completedCases.push({ id: command.id, case: structuredClone(current), payment: structuredClone(next.payment), accountId: next.account.id, assessmentIds: (next.exposureAssessments ?? []).filter(item => item.caseId === current.id).map(item => item.id), liabilityDecisionIds: (next.liabilityDecisions ?? []).filter(item => item.caseId === current.id).map(item => item.id), adjustmentIds: adjustments.map(item => item.id), postingIds: postings.map(item => item.id), closingEvidence: command.closingEvidence.trim(), closedBy: command.actor.id, closedOn: command.closedOn, immutable: true });
+  next.case = null;
+  return done(next, command, 'chargeback-case-closed');
+}
+export function activateSettledChargebackPayment(state: State, command: Meta & { paymentId: string; expectedPaymentVersion: number }) {
+  assert(command.actor.role === 'Disputes Analyst' && command.actor.id.trim(), 'An identified disputes analyst must select a settled payment.');
+  const next = begin(state, command);
+  assert(!next.case && next.completedCases?.some(item => item.payment.id === next.payment.id), 'Close the current case before selecting another settled payment.');
+  assert(next.account.restricted === 0 && next.reserve.committed === 0, 'Unresolved held funds prevent a new chargeback payment.');
+  const matches = next.settledPayments?.filter(item => item.id === command.paymentId) ?? [], payment = matches[0];
+  assert(matches.length === 1 && payment?.version === command.expectedPaymentVersion && (payment as { status: unknown }).status === 'settled' && payment.accountId === next.account.id && Number.isSafeInteger(payment.amount) && payment.amount > 0 && payment.settlementReference.trim().length >= 8 && /^20\d{2}-\d{2}-\d{2}$/.test(payment.settledOn) && !Number.isNaN(Date.parse(payment.settledOn)) && new Date(payment.settledOn).toISOString().slice(0, 10) === payment.settledOn, 'The selected authoritative merchant settlement is missing, stale or inconsistent.');
+  assert(!next.completedCases?.some(item => item.payment.id === payment.id), 'A previously closed payment cannot be selected again.');
+  next.payment = payment;
+  next.settledPayments = (next.settledPayments ?? []).filter(item => item.id !== payment.id);
+  return done(next, command, 'settled-chargeback-payment-selected');
 }
 export class Repository {
   static key = 'ledgerspring:chargeback-reserve:v1'; private storage: Pick<Storage, 'getItem' | 'setItem'>;
   constructor(storage: Pick<Storage, 'getItem' | 'setItem'>) { this.storage = storage; }
-  read() { const raw = this.storage.getItem(Repository.key); const state = raw ? JSON.parse(raw) as State : structuredClone(initialState); state.liabilityDecisions ??= []; state.exposureAssessments ??= []; state.reserveAdjustments ??= []; state.reserveAdjustmentActions ??= []; return state; }
+  read() { const raw = this.storage.getItem(Repository.key); const state = raw ? JSON.parse(raw) as State : structuredClone(initialState); state.liabilityDecisions ??= []; state.exposureAssessments ??= []; state.reserveAdjustments ??= []; state.reserveAdjustmentActions ??= []; state.settledPayments ??= []; state.completedCases ??= []; return state; }
   commit(expected: number, operation: (state: State) => State) { const current = this.read(); assert(current.revision === expected, 'Another session changed chargeback recovery. Refresh before retrying.'); const next = operation(current); this.storage.setItem(Repository.key, JSON.stringify(next)); return next; }
 }
 
@@ -152,7 +186,7 @@ export function applyReserveAdjustment(state: State, command: Meta & { adjustmen
   next.account.available -= delta; next.account.restricted += delta; next.account.version++; next.reserve.available -= delta; next.reserve.committed += delta; next.reserve.version++;
   current.exposure = proposal.targetExposure; current.paymentVersion = next.payment.version; current.accountVersion = next.account.version; current.reserveVersion = next.reserve.version;
   if (proposal.targetExposure === 0) { current.status = 'cancelled'; next.payment.status = 'settled'; next.payment.version++; current.paymentVersion = next.payment.version; }
-  next.postings.push({ id: command.id, kind: delta > 0 ? 'reserve-increase' : 'reserve-release', debit: Math.abs(delta), credit: Math.abs(delta), immutable: true });
+  next.postings.push({ caseId: current.id, id: command.id, kind: delta > 0 ? 'reserve-increase' : 'reserve-release', debit: Math.abs(delta), credit: Math.abs(delta), immutable: true });
   next.reserveAdjustmentActions ??= []; next.reserveAdjustmentActions.push({ id: command.id, adjustmentId: proposal.id, action: 'applied', actor: command.actor.id, evidence: proposal.evidence, immutable: true });
   return done(next, command, 'chargeback-reserve-adjustment-applied');
 }
