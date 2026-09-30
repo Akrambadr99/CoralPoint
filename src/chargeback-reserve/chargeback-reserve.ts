@@ -1,7 +1,76 @@
-export type Role='Disputes Analyst'|'Risk Officer'|'Treasury Maker'|'Treasury Checker';export interface State{revision:number;payment:{id:string;version:number;status:'settled'|'disputed'|'recovered';amount:number};account:{id:string;version:number;available:number;restricted:number};reserve:{version:number;available:number;committed:number};case:null|{id:string;status:'opened'|'assessed'|'reserved'|'approved'|'recovered'|'cancelled';owner:string;paymentVersion:number;accountVersion:number;reserveVersion:number;exposure?:number;maker?:string};postings:{id:string;kind:'reserve'|'recovery';debit:number;credit:number;immutable:true}[];events:{id:string;action:string;actor:string}[]};export const initialState:State={revision:0,payment:{id:'PAY-440',version:6,status:'settled',amount:75000},account:{id:'MERCHANT-8',version:9,available:300000,restricted:0},reserve:{version:4,available:200000,committed:0},case:null,postings:[],events:[]};interface Meta{id:string;expectedRevision:number;actor:{id:string;role:Role}}function assert(v:unknown,m:string):asserts v{if(!v)throw new Error(m)}function begin(s:State,c:Meta){assert(s.revision===c.expectedRevision,'Chargeback case changed. Refresh before retrying.');assert(!s.events.some(e=>e.id===c.id),'Command already applied.');return structuredClone(s)}function done(s:State,c:Meta,a:string){s.revision++;s.events.push({id:c.id,action:a,actor:c.actor.id});return s}function active(s:State){assert(s.case,'No chargeback case exists.');return s.case}
-export function openCase(s:State,c:Meta){assert(c.actor.role==='Disputes Analyst','Only disputes analysts can open chargebacks.');const n=begin(s,c);assert(n.payment.status==='settled'&&!n.case,'Settled payment without an open case is required.');n.case={id:c.id+'-case',status:'opened',owner:c.actor.id,paymentVersion:n.payment.version,accountVersion:n.account.version,reserveVersion:n.reserve.version};n.payment.status='disputed';return done(n,c,'chargeback-opened')}
-export function assessExposure(s:State,c:Meta&{amount:number;evidence:string}){assert(c.actor.role==='Risk Officer','Only risk officers can assess exposure.');const n=begin(s,c),x=active(n);assert(x.status==='opened'&&c.actor.id!==x.owner,'Independent risk assessment is required.');assert(c.evidence.trim().length>=20,'Risk evidence must contain at least 20 characters.');assert(Number.isInteger(c.amount)&&c.amount>0&&c.amount<=n.payment.amount,'Exposure must be within the payment amount.');assert(x.paymentVersion===n.payment.version,'Payment version changed.');x.status='assessed';x.exposure=c.amount;return done(n,c,'chargeback-exposure-assessed')}
-export function placeReserve(s:State,c:Meta){assert(c.actor.role==='Treasury Maker','Only treasury makers can place reserves.');const n=begin(s,c),x=active(n);assert(x.status==='assessed'&&x.exposure,'Assessed exposure is required.');assert(x.reserveVersion===n.reserve.version&&x.accountVersion===n.account.version,'Reserve or account changed before placement.');assert(n.reserve.available>=x.exposure&&n.account.available>=x.exposure,'Available funds cannot cover exposure.');n.reserve.available-=x.exposure;n.reserve.committed+=x.exposure;n.reserve.version++;n.account.available-=x.exposure;n.account.restricted+=x.exposure;n.account.version++;x.reserveVersion=n.reserve.version;x.accountVersion=n.account.version;x.maker=c.actor.id;x.status='reserved';n.postings.push({id:c.id,kind:'reserve',debit:x.exposure,credit:x.exposure,immutable:true});return done(n,c,'chargeback-reserve-placed')}
-export function approveRecovery(s:State,c:Meta){assert(c.actor.role==='Treasury Checker','Only treasury checkers can approve recovery.');const n=begin(s,c),x=active(n);assert(x.status==='reserved'&&c.actor.id!==x.maker&&c.actor.id!==x.owner,'Independent checker approval is required.');assert(x.accountVersion===n.account.version&&x.reserveVersion===n.reserve.version,'Reserved balances changed before approval.');x.status='approved';return done(n,c,'chargeback-recovery-approved')}
-export function recoverChargeback(s:State,c:Meta){assert(c.actor.role==='Treasury Maker','Only treasury makers can recover chargebacks.');const n=begin(s,c),x=active(n);assert(x.status==='approved'&&x.exposure&&c.actor.id===x.maker,'Approved case must be recovered by its maker.');assert(x.accountVersion===n.account.version&&x.reserveVersion===n.reserve.version,'Balances changed before recovery.');n.account.restricted-=x.exposure;n.account.version++;n.reserve.committed-=x.exposure;n.reserve.version++;n.payment.status='recovered';n.payment.version++;x.status='recovered';n.postings.push({id:c.id,kind:'recovery',debit:x.exposure,credit:x.exposure,immutable:true});return done(n,c,'chargeback-recovered')}
-export class Repository{static key='ledgerspring:chargeback-reserve:v1';private storage:Pick<Storage,'getItem'|'setItem'>;constructor(storage:Pick<Storage,'getItem'|'setItem'>){this.storage=storage}read(){const raw=this.storage.getItem(Repository.key);return raw?JSON.parse(raw)as State:structuredClone(initialState)}commit(expected:number,op:(s:State)=>State){const current=this.read();assert(current.revision===expected,'Another session changed chargeback recovery. Refresh before retrying.');const next=op(current);this.storage.setItem(Repository.key,JSON.stringify(next));return next}}
+export type Role = 'Disputes Analyst' | 'Risk Officer' | 'Treasury Maker' | 'Treasury Checker';
+export interface LiabilityDecision { id: string; caseId: string; reservedExposure: number; recoverableAmount: number; releasedAmount: number; evidence: string; decidedBy: string; immutable: true }
+export interface State {
+  revision: number;
+  payment: { id: string; version: number; status: 'settled' | 'disputed' | 'recovered'; amount: number };
+  account: { id: string; version: number; available: number; restricted: number };
+  reserve: { version: number; available: number; committed: number };
+  case: null | { id: string; status: 'opened' | 'assessed' | 'reserved' | 'approved' | 'recovered' | 'cancelled'; owner: string; paymentVersion: number; accountVersion: number; reserveVersion: number; exposure?: number; maker?: string; assessor?: string; liabilityDecisionId?: string };
+  liabilityDecisions?: LiabilityDecision[];
+  postings: { id: string; kind: 'reserve' | 'recovery' | 'reserve-release'; debit: number; credit: number; immutable: true }[];
+  events: { id: string; action: string; actor: string }[];
+}
+export const initialState: State = { revision: 0, payment: { id: 'PAY-440', version: 6, status: 'settled', amount: 75000 }, account: { id: 'MERCHANT-8', version: 9, available: 300000, restricted: 0 }, reserve: { version: 4, available: 200000, committed: 0 }, case: null, liabilityDecisions: [], postings: [], events: [] };
+interface Meta { id: string; expectedRevision: number; actor: { id: string; role: Role } }
+function assert(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
+function begin(state: State, command: Meta) { assert(state.revision === command.expectedRevision, 'Chargeback case changed. Refresh before retrying.'); assert(!state.events.some((event) => event.id === command.id), 'Command already applied.'); return structuredClone(state); }
+function done(state: State, command: Meta, action: string) { state.revision++; state.events.push({ id: command.id, action, actor: command.actor.id }); return state; }
+function active(state: State) { assert(state.case, 'No chargeback case exists.'); return state.case; }
+export function openCase(state: State, command: Meta) {
+  assert(command.actor.role === 'Disputes Analyst', 'Only disputes analysts can open chargebacks.'); const next = begin(state, command);
+  assert(next.payment.status === 'settled' && !next.case, 'Settled payment without an open case is required.');
+  next.case = { id: command.id + '-case', status: 'opened', owner: command.actor.id, paymentVersion: next.payment.version, accountVersion: next.account.version, reserveVersion: next.reserve.version }; next.payment.status = 'disputed';
+  return done(next, command, 'chargeback-opened');
+}
+export function assessExposure(state: State, command: Meta & { amount: number; evidence: string }) {
+  assert(command.actor.role === 'Risk Officer', 'Only risk officers can assess exposure.'); const next = begin(state, command), current = active(next);
+  assert(current.status === 'opened' && command.actor.id !== current.owner, 'Independent risk assessment is required.');
+  assert(command.evidence.trim().length >= 20, 'Risk evidence must contain at least 20 characters.');
+  assert(Number.isInteger(command.amount) && command.amount > 0 && command.amount <= next.payment.amount, 'Exposure must be within the payment amount.');
+  assert(current.paymentVersion === next.payment.version, 'Payment version changed.'); current.status = 'assessed'; current.exposure = command.amount; current.assessor = command.actor.id;
+  return done(next, command, 'chargeback-exposure-assessed');
+}
+export function placeReserve(state: State, command: Meta) {
+  assert(command.actor.role === 'Treasury Maker', 'Only treasury makers can place reserves.'); const next = begin(state, command), current = active(next);
+  assert(current.status === 'assessed' && current.exposure, 'Assessed exposure is required.');
+  assert(current.reserveVersion === next.reserve.version && current.accountVersion === next.account.version, 'Reserve or account changed before placement.');
+  assert(next.reserve.available >= current.exposure && next.account.available >= current.exposure, 'Available funds cannot cover exposure.');
+  next.reserve.available -= current.exposure; next.reserve.committed += current.exposure; next.reserve.version++; next.account.available -= current.exposure; next.account.restricted += current.exposure; next.account.version++;
+  current.reserveVersion = next.reserve.version; current.accountVersion = next.account.version; current.maker = command.actor.id; current.status = 'reserved';
+  next.postings.push({ id: command.id, kind: 'reserve', debit: current.exposure, credit: current.exposure, immutable: true }); return done(next, command, 'chargeback-reserve-placed');
+}
+export function approveRecovery(state: State, command: Meta) {
+  assert(command.actor.role === 'Treasury Checker', 'Only treasury checkers can approve recovery.'); const next = begin(state, command), current = active(next);
+  assert(current.status === 'reserved' && command.actor.id !== current.maker && command.actor.id !== current.owner, 'Independent checker approval is required.');
+  assert(current.accountVersion === next.account.version && current.reserveVersion === next.reserve.version, 'Reserved balances changed before approval.'); current.status = 'approved'; return done(next, command, 'chargeback-recovery-approved');
+}
+export function adjudicateLiability(state: State, command: Meta & { recoverableAmount: number; evidence: string }) {
+  assert(command.actor.role === 'Treasury Checker', 'Only treasury checkers can decide chargeback liability.'); const next = begin(state, command), current = active(next);
+  assert(current.status === 'reserved' && current.exposure && ![current.owner, current.maker, current.assessor].includes(command.actor.id), 'An independent checker must decide a reserved case.');
+  assert(current.paymentVersion === next.payment.version && current.accountVersion === next.account.version && current.reserveVersion === next.reserve.version, 'Payment or reserved balances changed before liability review.');
+  assert(Number.isSafeInteger(command.recoverableAmount) && command.recoverableAmount >= 0 && command.recoverableAmount <= current.exposure, 'Recoverable liability must be between zero and reserved exposure.');
+  assert(command.evidence.trim().length >= 20, 'Final liability evidence must contain at least 20 characters.');
+  next.liabilityDecisions ??= [];
+  next.liabilityDecisions.push({ id: command.id, caseId: current.id, reservedExposure: current.exposure, recoverableAmount: command.recoverableAmount, releasedAmount: current.exposure - command.recoverableAmount, evidence: command.evidence.trim(), decidedBy: command.actor.id, immutable: true });
+  current.liabilityDecisionId = command.id; current.status = 'approved'; return done(next, command, 'chargeback-liability-decided');
+}
+export function recoverChargeback(state: State, command: Meta) {
+  assert(command.actor.role === 'Treasury Maker', 'Only treasury makers can recover chargebacks.'); const next = begin(state, command), current = active(next);
+  assert(current.status === 'approved' && current.exposure && command.actor.id === current.maker, 'Approved case must be recovered by its maker.');
+  assert(current.paymentVersion === next.payment.version && current.accountVersion === next.account.version && current.reserveVersion === next.reserve.version, 'Balances changed before recovery.');
+  const decision = next.liabilityDecisions?.find((item) => item.id === current.liabilityDecisionId);
+  assert(!current.liabilityDecisionId || (decision?.caseId === current.id && decision.reservedExposure === current.exposure && decision.recoverableAmount + decision.releasedAmount === current.exposure), 'Pinned liability decision is missing or does not reconcile.');
+  const recoverable = decision?.recoverableAmount ?? current.exposure, released = current.exposure - recoverable;
+  assert(next.account.restricted >= current.exposure && next.reserve.committed >= current.exposure, 'Reserved funds cannot cover the approved disposition.');
+  next.account.restricted -= current.exposure; next.account.available += released; next.account.version++; next.reserve.committed -= current.exposure; next.reserve.available += released; next.reserve.version++;
+  next.payment.status = recoverable > 0 ? 'recovered' : 'settled'; next.payment.version++; current.status = recoverable > 0 ? 'recovered' : 'cancelled';
+  if (recoverable > 0) next.postings.push({ id: command.id, kind: 'recovery', debit: recoverable, credit: recoverable, immutable: true });
+  if (released > 0) next.postings.push({ id: command.id + '-release', kind: 'reserve-release', debit: released, credit: released, immutable: true });
+  return done(next, command, recoverable > 0 ? 'chargeback-recovered' : 'chargeback-dismissed-reserve-released');
+}
+export class Repository {
+  static key = 'ledgerspring:chargeback-reserve:v1'; private storage: Pick<Storage, 'getItem' | 'setItem'>;
+  constructor(storage: Pick<Storage, 'getItem' | 'setItem'>) { this.storage = storage; }
+  read() { const raw = this.storage.getItem(Repository.key); const state = raw ? JSON.parse(raw) as State : structuredClone(initialState); state.liabilityDecisions ??= []; return state; }
+  commit(expected: number, operation: (state: State) => State) { const current = this.read(); assert(current.revision === expected, 'Another session changed chargeback recovery. Refresh before retrying.'); const next = operation(current); this.storage.setItem(Repository.key, JSON.stringify(next)); return next; }
+}
