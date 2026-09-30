@@ -1,16 +1,18 @@
 export type Role = 'Disputes Analyst' | 'Risk Officer' | 'Treasury Maker' | 'Treasury Checker';
 export interface LiabilityDecision { id: string; caseId: string; reservedExposure: number; recoverableAmount: number; releasedAmount: number; evidence: string; decidedBy: string; immutable: true }
+export interface ExposureAssessment { id: string; caseId: string; previousAssessmentId: string | null; previousExposure: number | null; exposure: number; evidence: string; assessedBy: string; paymentVersion: number; accountVersion: number; reserveVersion: number; immutable: true }
 export interface State {
   revision: number;
   payment: { id: string; version: number; status: 'settled' | 'disputed' | 'recovered'; amount: number };
   account: { id: string; version: number; available: number; restricted: number };
   reserve: { version: number; available: number; committed: number };
-  case: null | { id: string; status: 'opened' | 'assessed' | 'reserved' | 'approved' | 'recovered' | 'cancelled'; owner: string; paymentVersion: number; accountVersion: number; reserveVersion: number; exposure?: number; maker?: string; assessor?: string; liabilityDecisionId?: string };
+  case: null | { id: string; status: 'opened' | 'assessed' | 'reserved' | 'approved' | 'recovered' | 'cancelled'; owner: string; paymentVersion: number; accountVersion: number; reserveVersion: number; exposure?: number; maker?: string; assessor?: string; liabilityDecisionId?: string; assessmentId?: string };
   liabilityDecisions?: LiabilityDecision[];
+  exposureAssessments?: ExposureAssessment[];
   postings: { id: string; kind: 'reserve' | 'recovery' | 'reserve-release'; debit: number; credit: number; immutable: true }[];
   events: { id: string; action: string; actor: string }[];
 }
-export const initialState: State = { revision: 0, payment: { id: 'PAY-440', version: 6, status: 'settled', amount: 75000 }, account: { id: 'MERCHANT-8', version: 9, available: 300000, restricted: 0 }, reserve: { version: 4, available: 200000, committed: 0 }, case: null, liabilityDecisions: [], postings: [], events: [] };
+export const initialState: State = { revision: 0, payment: { id: 'PAY-440', version: 6, status: 'settled', amount: 75000 }, account: { id: 'MERCHANT-8', version: 9, available: 300000, restricted: 0 }, reserve: { version: 4, available: 200000, committed: 0 }, case: null, liabilityDecisions: [], exposureAssessments: [], postings: [], events: [] };
 interface Meta { id: string; expectedRevision: number; actor: { id: string; role: Role } }
 function assert(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
 function begin(state: State, command: Meta) { assert(state.revision === command.expectedRevision, 'Chargeback case changed. Refresh before retrying.'); assert(!state.events.some((event) => event.id === command.id), 'Command already applied.'); return structuredClone(state); }
@@ -27,13 +29,29 @@ export function assessExposure(state: State, command: Meta & { amount: number; e
   assert(current.status === 'opened' && command.actor.id !== current.owner, 'Independent risk assessment is required.');
   assert(command.evidence.trim().length >= 20, 'Risk evidence must contain at least 20 characters.');
   assert(Number.isInteger(command.amount) && command.amount > 0 && command.amount <= next.payment.amount, 'Exposure must be within the payment amount.');
-  assert(current.paymentVersion === next.payment.version, 'Payment version changed.'); current.status = 'assessed'; current.exposure = command.amount; current.assessor = command.actor.id;
+  assert(current.paymentVersion === next.payment.version, 'Payment version changed.');
+  next.exposureAssessments ??= [];
+  next.exposureAssessments.push({ id: command.id, caseId: current.id, previousAssessmentId: null, previousExposure: null, exposure: command.amount, evidence: command.evidence.trim(), assessedBy: command.actor.id, paymentVersion: next.payment.version, accountVersion: next.account.version, reserveVersion: next.reserve.version, immutable: true });
+  current.status = 'assessed'; current.exposure = command.amount; current.assessor = command.actor.id; current.assessmentId = command.id; current.accountVersion = next.account.version; current.reserveVersion = next.reserve.version;
   return done(next, command, 'chargeback-exposure-assessed');
+}
+export function reassessExposure(state: State, command: Meta & { amount: number; evidence: string; expectedPaymentVersion: number; expectedAccountVersion: number; expectedReserveVersion: number }) {
+  assert(command.actor.role === 'Risk Officer', 'Only risk officers can reassess chargeback exposure.'); const next = begin(state, command), current = active(next);
+  assert(current.status === 'assessed' && next.payment.status === 'disputed' && command.actor.id.trim().length > 0 && command.actor.id !== current.owner, 'Independent reassessment is available only before reserve placement.');
+  assert(command.expectedPaymentVersion === next.payment.version && command.expectedAccountVersion === next.account.version && command.expectedReserveVersion === next.reserve.version, 'Reviewed payment, account or reserve sources changed. Refresh before reassessment.');
+  assert(Number.isSafeInteger(command.amount) && command.amount > 0 && command.amount <= next.payment.amount && command.evidence.trim().length >= 20, 'Reassessment requires positive exposure within the payment and at least 20 characters of new risk evidence.');
+  const previous = next.exposureAssessments?.find((item) => item.id === current.assessmentId);
+  assert(!current.assessmentId || previous?.caseId === current.id, 'Previous exposure evidence is missing; restore it before reassessment.');
+  assert(command.evidence.trim() !== previous?.evidence, 'Reassessment must include new evidence rather than reusing the prior assessment.');
+  next.exposureAssessments ??= [];
+  next.exposureAssessments.push({ id: command.id, caseId: current.id, previousAssessmentId: current.assessmentId ?? null, previousExposure: current.exposure ?? null, exposure: command.amount, evidence: command.evidence.trim(), assessedBy: command.actor.id, paymentVersion: next.payment.version, accountVersion: next.account.version, reserveVersion: next.reserve.version, immutable: true });
+  current.exposure = command.amount; current.assessor = command.actor.id; current.assessmentId = command.id; current.paymentVersion = next.payment.version; current.accountVersion = next.account.version; current.reserveVersion = next.reserve.version;
+  return done(next, command, 'chargeback-exposure-reassessed');
 }
 export function placeReserve(state: State, command: Meta) {
   assert(command.actor.role === 'Treasury Maker', 'Only treasury makers can place reserves.'); const next = begin(state, command), current = active(next);
   assert(current.status === 'assessed' && current.exposure, 'Assessed exposure is required.');
-  assert(current.reserveVersion === next.reserve.version && current.accountVersion === next.account.version, 'Reserve or account changed before placement.');
+  assert(current.paymentVersion === next.payment.version && current.reserveVersion === next.reserve.version && current.accountVersion === next.account.version, 'Payment, reserve or account changed before placement.');
   assert(next.reserve.available >= current.exposure && next.account.available >= current.exposure, 'Available funds cannot cover exposure.');
   next.reserve.available -= current.exposure; next.reserve.committed += current.exposure; next.reserve.version++; next.account.available -= current.exposure; next.account.restricted += current.exposure; next.account.version++;
   current.reserveVersion = next.reserve.version; current.accountVersion = next.account.version; current.maker = command.actor.id; current.status = 'reserved';
@@ -71,6 +89,6 @@ export function recoverChargeback(state: State, command: Meta) {
 export class Repository {
   static key = 'ledgerspring:chargeback-reserve:v1'; private storage: Pick<Storage, 'getItem' | 'setItem'>;
   constructor(storage: Pick<Storage, 'getItem' | 'setItem'>) { this.storage = storage; }
-  read() { const raw = this.storage.getItem(Repository.key); const state = raw ? JSON.parse(raw) as State : structuredClone(initialState); state.liabilityDecisions ??= []; return state; }
+  read() { const raw = this.storage.getItem(Repository.key); const state = raw ? JSON.parse(raw) as State : structuredClone(initialState); state.liabilityDecisions ??= []; state.exposureAssessments ??= []; return state; }
   commit(expected: number, operation: (state: State) => State) { const current = this.read(); assert(current.revision === expected, 'Another session changed chargeback recovery. Refresh before retrying.'); const next = operation(current); this.storage.setItem(Repository.key, JSON.stringify(next)); return next; }
 }

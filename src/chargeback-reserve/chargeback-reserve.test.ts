@@ -57,3 +57,37 @@ it('ignores unpinned orphan decision data when executing an existing full-liabil
   const posted = recoverChargeback(approved, m('post', 4, 'maker', 'Treasury Maker'));
   expect(posted.account).toMatchObject({ available: 225000, restricted: 0 }); expect(posted.reserve).toMatchObject({ available: 125000, committed: 0 }); expect(posted.postings[1]).toMatchObject({ kind: 'recovery', debit: 75000 }); expect(posted.liabilityDecisions).toEqual(approved.liabilityDecisions);
 });
+
+import { reassessExposure } from './chargeback-reserve';
+it('reassesses changed authoritative sources without moving funds or replacing prior evidence', () => {
+  let state = openCase(initialState, m('open-reassess', 0, 'analyst', 'Disputes Analyst')); state = assessExposure(state, { ...m('risk-initial', 1, 'risk', 'Risk Officer'), amount: 75000, evidence: 'Initial issuer evidence supports full payment exposure.' });
+  const originalEvidence = structuredClone(state.exposureAssessments); state.account.version++; state.reserve.version++; const account = structuredClone(state.account), reserve = structuredClone(state.reserve);
+  expect(() => placeReserve(state, m('blocked-placement', 2, 'maker', 'Treasury Maker'))).toThrow('changed');
+  const reviewed = reassessExposure(state, { ...m('reassess', 2, 'risk', 'Risk Officer'), amount: 50000, evidence: 'Updated issuer evidence supports only the outstanding contested items.', expectedPaymentVersion: state.payment.version, expectedAccountVersion: state.account.version, expectedReserveVersion: state.reserve.version });
+  expect(reviewed.account).toEqual(account); expect(reviewed.reserve).toEqual(reserve); expect(reviewed.exposureAssessments?.[0]).toEqual(originalEvidence?.[0]); expect(reviewed.exposureAssessments?.[1]).toMatchObject({ previousAssessmentId: 'risk-initial', previousExposure: 75000, exposure: 50000 });
+  const reserved = placeReserve(reviewed, m('place-reviewed', 3, 'maker', 'Treasury Maker')); expect(reserved.account).toMatchObject({ available: 250000, restricted: 50000 }); expect(reserved.reserve.committed).toBe(50000);
+});
+it('rejects stale, reused, unauthorized or post-reserve reassessment without changing balances', () => {
+  let state = openCase(initialState, m('open', 0, 'analyst', 'Disputes Analyst')); state = assessExposure(state, { ...m('initial', 1, 'risk', 'Risk Officer'), amount: 75000, evidence: 'Initial issuer evidence supports full payment exposure.' });
+  const command = { ...m('review', 2, 'risk', 'Risk Officer'), amount: 50000, evidence: 'Independent updated evidence supports a revised exposure.', expectedPaymentVersion: state.payment.version, expectedAccountVersion: state.account.version, expectedReserveVersion: state.reserve.version }, snapshot = structuredClone(state);
+  expect(() => reassessExposure(state, { ...command, expectedAccountVersion: 1 })).toThrow('sources changed'); expect(() => reassessExposure(state, { ...command, evidence: state.exposureAssessments?.[0]?.evidence ?? '' })).toThrow('new evidence'); expect(() => reassessExposure(state, { ...command, actor: { id: 'analyst', role: 'Risk Officer' } })).toThrow('Independent'); expect(state).toEqual(snapshot);
+  const reserved = placeReserve(state, m('reserve', 2, 'maker', 'Treasury Maker')); expect(() => reassessExposure(reserved, { ...command, expectedRevision: 3 })).toThrow('before reserve');
+});
+it('reassesses legacy exposure without inventing missing original assessment evidence', () => {
+  const legacy = assessExposure(openCase(initialState, m('legacy-open', 0, 'analyst', 'Disputes Analyst')), { ...m('legacy-assess', 1, 'risk', 'Risk Officer'), amount: 75000, evidence: 'Legacy issuer assessment supports the disputed payment amount.' }); delete legacy.case!.assessmentId; delete legacy.exposureAssessments;
+  const reviewed = reassessExposure(legacy, { ...m('legacy-review', 2, 'risk', 'Risk Officer'), amount: 50000, evidence: 'Current risk evidence supports explicit reassessment of this legacy case.', expectedPaymentVersion: legacy.payment.version, expectedAccountVersion: legacy.account.version, expectedReserveVersion: legacy.reserve.version });
+  expect(reviewed.exposureAssessments).toHaveLength(1); expect(reviewed.exposureAssessments?.[0]).toMatchObject({ previousAssessmentId: null, previousExposure: 75000 });
+});
+
+import { createElement } from 'react';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { ChargebackReservePage } from './ChargebackReservePage';
+it('preserves the risk reassessment draft while refreshing a legitimately changed case', async () => {
+  localStorage.clear(); const user = userEvent.setup(); render(createElement(ChargebackReservePage)); await user.click(screen.getByRole('button', { name: 'Open chargeback case' })); await user.selectOptions(screen.getByLabelText('Chargeback role'), 'Risk Officer'); await user.click(screen.getByRole('button', { name: 'Assess chargeback exposure' }));
+  await user.type(screen.getByLabelText('Updated risk evidence'), 'Fresh issuer schedule supports only the remaining contested items.');
+  const sibling = new Repository(localStorage), current = sibling.read(); sibling.commit(current.revision, (value) => reassessExposure(value, { ...m('sibling-review', current.revision, 'risk', 'Risk Officer'), amount: 60000, evidence: 'Another risk session reviewed intermediate issuer evidence.', expectedPaymentVersion: current.payment.version, expectedAccountVersion: current.account.version, expectedReserveVersion: current.reserve.version }));
+  await user.click(screen.getByRole('button', { name: 'Reassess chargeback exposure' })); expect(screen.getByRole('status')).toHaveTextContent('Another session changed'); await user.click(screen.getByRole('button', { name: 'Refresh chargeback' }));
+  expect(screen.getByLabelText('Reviewed exposure (cents)')).toHaveValue(50000); expect(screen.getByLabelText('Updated risk evidence')).toHaveValue('Fresh issuer schedule supports only the remaining contested items.'); await user.click(screen.getByRole('button', { name: 'Reassess chargeback exposure' }));
+  expect(sibling.read().case?.exposure).toBe(50000); expect(sibling.read().exposureAssessments).toHaveLength(3); expect(sibling.read().account.restricted).toBe(0); localStorage.clear();
+});

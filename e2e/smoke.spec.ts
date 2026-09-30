@@ -165,3 +165,10 @@ test('adjudicates partial chargeback liability and releases unused reserved fund
   await page.reload(); await expect(page.getByText('Reserve available 155000 · committed 0')).toBeVisible(); await page.getByText('Liability and reserve evidence', { exact: true }).click();
   await expect(page.getByRole('list', { name: 'Chargeback posting history' })).toContainText('reserve-release · debit 30000 · credit 30000');
 });
+
+test('reassesses chargeback exposure before funds are reserved and retains both risk decisions', async ({ page }) => {
+  await page.goto('/chargeback-reserve'); const role = page.getByLabel('Chargeback role'); await page.getByRole('button', { name: 'Open chargeback case' }).click(); await role.selectOption('Risk Officer'); await page.getByRole('button', { name: 'Assess chargeback exposure' }).click();
+  await page.getByLabel('Reviewed exposure (cents)').fill('50000'); await page.getByLabel('Updated risk evidence').fill('insufficient'); await page.getByRole('button', { name: 'Reassess chargeback exposure' }).click(); await expect(page.getByRole('status')).toContainText('at least 20'); await expect(page.getByLabel('Reviewed exposure (cents)')).toHaveValue('50000');
+  await page.getByLabel('Updated risk evidence').fill('Issuer amended the contested item schedule to 50000 cents.'); await page.getByRole('button', { name: 'Reassess chargeback exposure' }).click(); await expect(page.getByRole('status')).toBeFocused(); await expect(page.getByText('Account available 300000 · restricted 0')).toBeVisible();
+  await role.selectOption('Treasury Maker'); await page.getByRole('button', { name: 'Place chargeback reserve' }).click(); await expect(page.getByText('Account available 250000 · restricted 50000')).toBeVisible(); await page.reload(); await page.getByText('Chargeback risk assessment history', { exact: true }).click(); await expect(page.getByRole('list', { name: 'Exposure assessment history' })).toContainText('75000 → 50000'); await expect(page.getByRole('list', { name: 'Exposure assessment history' })).toContainText('Initial assessment');
+});
