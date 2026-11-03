@@ -29,6 +29,30 @@ This project belongs to a related operations-application portfolio and shares fo
 - Settlement recoveries
 - Reconciliation closes
 
+## AI code evaluation and regression engineering
+
+I use LedgerSpring in my work evaluating and correcting AI-generated JavaScript and TypeScript code. My contributions include implementing reconciliation workflows, reproducing data-integrity bugs, reviewing proposed patches, and designing regression tests for benchmark-style debugging tasks.
+
+The evaluation focus is whether a patch preserves exact monetary matching, independent approval, atomic state changes, and the relationship between records and their evidence.
+
+| Engineering focus | Published test evidence |
+| --- | --- |
+| Exact ledger matching, duplicate statement rejection, independent adjustment posting, and atomic reconciliation | [Reconciliation-control tests](src/reconciliation-control/reconciliation-control.test.ts) |
+| Idempotent archive recovery, conflicting history, schema compatibility, and receipt-to-publication/audience lineage | [Reporting archive regression tests](src/period-governance/reporting-archive.test.ts) |
+| Reporting archive workflows through the application interface | [Playwright reporting archive journey](e2e/reporting-archive.spec.ts) |
+
+### Reproduce and review a change
+
+After the setup below, run focused regressions, then the broader repository and browser checks:
+
+```bash
+npm test -- src/reconciliation-control/reconciliation-control.test.ts src/period-governance/reporting-archive.test.ts
+npm run check
+npm run test:e2e
+```
+
+For code evaluation, I examine the patch and its tests together, including failure paths. A correction must reject invalid inputs without partial writes and preserve existing authorization, revision, and audit-history behavior.
+
 ## Getting started
 
 Node.js requirement: `>=20.19 <21`. Use the package manager specified in [package.json](package.json).
