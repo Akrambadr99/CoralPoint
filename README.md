@@ -1,3 +1,34 @@
+# LedgerSpring · CoralPoint
+
+LedgerSpring treasury workflows with exception navigation and focused action feedback.
+
+**React · TypeScript · Vite** · [Open the independent demo](https://akrambadr99.github.io/CoralPoint/) · Sample data only
+
+![Review cash before reconciliation, desktop](docs/frontend/1360.png)
+
+[Tablet capture](docs/frontend/820.png) · [Mobile capture](docs/frontend/390.png)
+
+## Review cash before reconciliation
+
+Open Review liquidity, return home and choose Reconcile. In the control ledger follow an exception to its section and inspect action feedback.
+
+## My earlier contribution
+
+I linked the exception queue to journal, restriction and dispute sections. Role-specific actions direct focus to the outcome so a failure remains visible. See 9a8ad12 in the repository history.
+
+## Interface improvements
+
+Liquidity, reconciliation and period controls appear in operational order. The shortcuts favor frequent actions. The updated regression test checks both states of the architecture disclosure and the primary destination.
+
+The dashboard uses shared page titles, statistics and cards backed by a read model. Native links and a disclosure preserve keyboard behavior. Two-column mobile statistics keep related totals together.
+Changed files: src/App.test.tsx, src/features/dashboard/DashboardPage.tsx, src/design-system.css.
+
+## Reproduce the browser checks
+
+Use the setup instructions below and run the development server at the repository root. Install Chromium with `npx playwright install chromium`. Run `node portfolio-check.cjs http://localhost:5173` with your development origin. The hosted build uses a separate Vite base path. The keyboard checks cover 390, 820 and 1360 px in Chromium. They do not certify screen reader support. Portfolio changes were developed with AI assistance.
+
+---
+
 <p align="center">
   <img src="docs/media/project-banner.svg" alt="LedgerSpring — Controlled payments, immutable ledger entries and reconciliation" width="100%">
 </p>
