@@ -1,0 +1,1 @@
+import{r as e}from"./index-xKa1k6OB.js";var t=e();function n({items:e}){return(0,t.jsx)(`ol`,{className:`suite-timeline`,children:e.map(e=>(0,t.jsxs)(`li`,{children:[(0,t.jsx)(`time`,{dateTime:e.at,children:new Date(e.at).toLocaleString()}),(0,t.jsx)(`b`,{children:e.title}),(0,t.jsx)(`span`,{children:e.detail})]},e.id))})}export{n as t};

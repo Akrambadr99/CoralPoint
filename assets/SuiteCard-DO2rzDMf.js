@@ -1,0 +1,1 @@
+import{r as e}from"./index-xKa1k6OB.js";var t=e();function n({title:e,detail:n,children:r}){return(0,t.jsxs)(`section`,{className:`suite-card`,children:[(0,t.jsx)(`h2`,{children:e}),n?(0,t.jsx)(`p`,{children:n}):null,r]})}export{n as t};

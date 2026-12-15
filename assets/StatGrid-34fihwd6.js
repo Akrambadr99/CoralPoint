@@ -1,0 +1,1 @@
+import{r as e}from"./index-xKa1k6OB.js";var t=e();function n({items:e}){return(0,t.jsx)(`div`,{className:`suite-stats`,children:e.map(e=>(0,t.jsxs)(`article`,{children:[(0,t.jsx)(`small`,{children:e.label}),(0,t.jsx)(`strong`,{children:e.value})]},e.label))})}export{n as t};
